@@ -1,0 +1,115 @@
+:root {
+  --bg-emerald: #081e1a;
+  --bg-panel: #0c2d27;
+  --bg-panel-soft: #123a32;
+  --bg-card: #16443b;
+  --border-gold: rgba(212, 168, 83, 0.35);
+  --border-gold-strong: rgba(212, 168, 83, 0.72);
+  --gold: #d4a853;
+  --gold-bright: #f2cf7e;
+  --parchment: #f4ead5;
+  --parchment-muted: #c8bea7;
+  --crimson: #c84b31;
+  --crimson-soft: rgba(200, 75, 49, 0.22);
+  --green-safe: #22c55e;
+  --yellow-warn: #eab308;
+  --red-danger: #ef4444;
+  --cyan-river: #38bdf8;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: var(--bg-emerald);
+  color: var(--parchment);
+  font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3,
+.font-display {
+  font-family: 'Cinzel', Georgia, serif;
+  letter-spacing: 0.03em;
+}
+
+/* Custom thin scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: rgba(8, 30, 26, 0.6);
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(212, 168, 83, 0.35);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(212, 168, 83, 0.6);
+}
+
+button {
+  font-family: inherit;
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.panel-surface {
+  background: linear-gradient(180deg, rgba(16, 61, 52, 0.96) 0%, rgba(10, 39, 34, 0.98) 100%);
+  border: 1px solid var(--border-gold);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+
+.btn-gold {
+  background: linear-gradient(135deg, #d4a853 0%, #b5842e 100%);
+  color: #161108;
+  border: 1px solid #f2cf7e;
+  font-weight: 700;
+  transition: transform 0.12s ease, filter 0.12s ease;
+}
+
+.btn-gold:hover:not(:disabled) {
+  filter: brightness(1.08);
+  transform: translateY(-1px);
+}
+
+.btn-ghost {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--parchment);
+  border: 1px solid rgba(212, 168, 83, 0.3);
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.btn-ghost:hover:not(:disabled) {
+  background: rgba(212, 168, 83, 0.15);
+  border-color: var(--gold);
+}
+
+.btn-crimson {
+  background: linear-gradient(135deg, #c84b31 0%, #992e19 100%);
+  color: #fff6ed;
+  border: 1px solid #ef7f67;
+  font-weight: 700;
+}
+
+.btn-crimson:hover:not(:disabled) {
+  filter: brightness(1.1);
+}

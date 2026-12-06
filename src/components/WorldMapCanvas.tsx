@@ -1,0 +1,728 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { LocateFixed, ZoomIn, ZoomOut } from 'lucide-react';
+import { totalTroops } from '../game/engine';
+import { FACTIONS_BY_ID } from '../game/factions';
+import { ISLAND_POLYGONS, WORLD_HEIGHT, WORLD_WIDTH } from '../game/mapData';
+import { GameState, MapNode, SupplyStatus, DisasterType } from '../game/types';
+
+interface WorldMapCanvasProps {
+  state: GameState;
+  selectedNodeId: string | null;
+  dispatchMode: 'none' | 'army' | 'convoy';
+  showSupplyOverlay: boolean;
+  onSelectNode: (nodeId: string) => void;
+  onDispatchTarget: (targetNodeId: string) => void;
+  onCancelDispatch: () => void;
+}
+
+const SUPPLY_COLORS: Record<SupplyStatus, string> = {
+  aman: '#22c55e',
+  terancam: '#eab308',
+  terputus: '#ef4444',
+};
+
+const NODE_TYPE_GLYPH: Record<string, string> = {
+  ibukota: '★',
+  pelabuhan: '⚓',
+  lumbung: '🌾',
+  hutan: '🌲',
+  tambang: '⛏',
+  garam: '🧂',
+  rempah: '🌿',
+  pasar: '⚖',
+};
+
+const DISASTER_ICON: Record<DisasterType, string> = {
+  gunung_meletus: '🌋',
+  gempa_bumi: '💢',
+  tsunami: '🌊',
+  badai_laut: '⛈️',
+  kemarau_panjang: '☀️',
+};
+
+export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
+  state,
+  selectedNodeId,
+  dispatchMode,
+  showSupplyOverlay,
+  onSelectNode,
+  onDispatchTarget,
+  onCancelDispatch,
+}) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  const [camera, setCamera] = useState({ x: 0, y: 0, zoom: 0.72 });
+  const cameraRef = useRef(camera);
+  cameraRef.current = camera;
+
+  const stateRef = useRef(state);
+  stateRef.current = state;
+
+  const propsRef = useRef({ selectedNodeId, dispatchMode, showSupplyOverlay });
+  propsRef.current = { selectedNodeId, dispatchMode, showSupplyOverlay };
+
+  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
+  const hoveredRef = useRef<string | null>(null);
+  hoveredRef.current = hoveredNodeId;
+
+  const dragRef = useRef<{
+    active: boolean;
+    moved: boolean;
+    startX: number;
+    startY: number;
+    camX: number;
+    camY: number;
+  }>({
+    active: false,
+    moved: false,
+    startX: 0,
+    startY: 0,
+    camX: 0,
+    camY: 0,
+  });
+
+  // Fit player's capital nicely on first mount
+  const initializedRef = useRef(false);
+  useEffect(() => {
+    if (initializedRef.current) return;
+    const el = containerRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const playerDef = FACTIONS_BY_ID[state.playerFactionId];
+    const cap = playerDef ? state.nodes[playerDef.capitalNodeId] : undefined;
+    const zoom = Math.max(0.62, Math.min(0.92, rect.width / 1500));
+
+    if (cap) {
+      const targetX = rect.width * 0.45 - cap.x * zoom;
+      const targetY = rect.height * 0.5 - cap.y * zoom;
+      setCamera({ x: targetX, y: targetY, zoom });
+    } else {
+      setCamera({
+        x: (rect.width - WORLD_WIDTH * zoom) / 2,
+        y: (rect.height - WORLD_HEIGHT * zoom) / 2,
+        zoom,
+      });
+    }
+    initializedRef.current = true;
+  }, [state.playerFactionId, state.nodes]);
+
+  const resetOverview = () => {
+    const el = containerRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const zoom = Math.min((rect.width - 40) / WORLD_WIDTH, (rect.height - 40) / WORLD_HEIGHT);
+    const clampedZoom = Math.max(0.45, Math.min(1.1, zoom));
+    setCamera({
+      x: (rect.width - WORLD_WIDTH * clampedZoom) / 2,
+      y: (rect.height - WORLD_HEIGHT * clampedZoom) / 2,
+      zoom: clampedZoom,
+    });
+  };
+
+  // Animation & Render loop
+  useEffect(() => {
+    let rafId = 0;
+
+    // Seed persistent monsoon wind streaks
+    const windParticles = Array.from({ length: 48 }, (_, i) => ({
+      x: (i * 173) % WORLD_WIDTH,
+      y: 70 + ((i * 97) % (WORLD_HEIGHT - 140)),
+      len: 28 + (i % 4) * 14,
+      speed: 0.45 + (i % 5) * 0.14,
+    }));
+
+    const render = (now: number) => {
+      const canvas = canvasRef.current;
+      const container = containerRef.current;
+      if (!canvas || !container) {
+        rafId = requestAnimationFrame(render);
+        return;
+      }
+
+      const rect = container.getBoundingClientRect();
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const targetW = Math.max(1, Math.floor(rect.width * dpr));
+      const targetH = Math.max(1, Math.floor(rect.height * dpr));
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+      }
+
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+
+      const s = stateRef.current;
+      const cam = cameraRef.current;
+      const { selectedNodeId: selId, dispatchMode: dispMode, showSupplyOverlay: showSupply } =
+        propsRef.current;
+      const hovId = hoveredRef.current;
+
+      ctx.save();
+      ctx.scale(dpr, dpr);
+
+      // 1. Ocean backdrop
+      const oceanGrad = ctx.createLinearGradient(0, 0, 0, rect.height);
+      oceanGrad.addColorStop(0, '#07221e');
+      oceanGrad.addColorStop(0.55, '#0b332d');
+      oceanGrad.addColorStop(1, '#061a17');
+      ctx.fillStyle = oceanGrad;
+      ctx.fillRect(0, 0, rect.width, rect.height);
+
+      // Transform to World Coordinates
+      ctx.translate(cam.x, cam.y);
+      ctx.scale(cam.zoom, cam.zoom);
+
+      // 2. Cartographic grid lines
+      ctx.strokeStyle = 'rgba(212, 168, 83, 0.08)';
+      ctx.lineWidth = 1;
+      for (let gx = 0; gx <= WORLD_WIDTH; gx += 150) {
+        ctx.beginPath();
+        ctx.moveTo(gx, 0);
+        ctx.lineTo(gx, WORLD_HEIGHT);
+        ctx.stroke();
+      }
+      for (let gy = 0; gy <= WORLD_HEIGHT; gy += 150) {
+        ctx.beginPath();
+        ctx.moveTo(0, gy);
+        ctx.lineTo(WORLD_WIDTH, gy);
+        ctx.stroke();
+      }
+
+      // World outer frame
+      ctx.strokeStyle = 'rgba(212, 168, 83, 0.32)';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(12, 12, WORLD_WIDTH - 24, WORLD_HEIGHT - 24);
+
+      // 3. Animated Angin Muson streaks across the sea
+      const windDir = s.muson === 'barat' ? 1 : -1;
+      ctx.strokeStyle = s.muson === 'barat' ? 'rgba(125, 211, 252, 0.22)' : 'rgba(253, 224, 71, 0.22)';
+      ctx.lineWidth = 1.6;
+      for (const p of windParticles) {
+        p.x += windDir * p.speed * 1.4;
+        if (p.x > WORLD_WIDTH + 60) p.x = -60;
+        if (p.x < -60) p.x = WORLD_WIDTH + 60;
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y);
+        ctx.lineTo(p.x + windDir * p.len, p.y + windDir * 3);
+        ctx.stroke();
+      }
+
+      // 4. Island Polygons
+      for (const island of ISLAND_POLYGONS) {
+        ctx.save();
+        ctx.beginPath();
+        island.points.forEach(([px, py], i) => {
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        });
+        ctx.closePath();
+
+        // Coastal glow
+        ctx.shadowColor = 'rgba(16, 185, 129, 0.14)';
+        ctx.shadowBlur = 18;
+        const landGrad = ctx.createLinearGradient(0, 80, 0, 700);
+        landGrad.addColorStop(0, '#1c4d3e');
+        landGrad.addColorStop(1, '#14382d');
+        ctx.fillStyle = landGrad;
+        ctx.fill();
+
+        ctx.shadowBlur = 0;
+        ctx.strokeStyle = 'rgba(212, 168, 83, 0.55)';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Subtle archipelago water labels
+      ctx.fillStyle = 'rgba(244, 234, 213, 0.14)';
+      ctx.font = '700 18px Cinzel, serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('LAUT JAWA', 640, 495);
+      ctx.fillText('SELAT MAKASSAR', 895, 420);
+      ctx.fillText('LAUT BANDA', 1275, 520);
+      ctx.fillText('SELAT MALAKA', 250, 120);
+
+      // 5. Edges (Darat / Sungai / Laut + Supply overlay)
+      for (const edge of s.edges) {
+        const a = s.nodes[edge.from];
+        const b = s.nodes[edge.to];
+        if (!a || !b) continue;
+
+        ctx.save();
+        const sameFaction =
+          a.ownerFactionId !== null &&
+          b.ownerFactionId !== null &&
+          a.ownerFactionId === b.ownerFactionId;
+
+        if (showSupply && sameFaction) {
+          const worstStatus: SupplyStatus =
+            a.supplyStatus === 'terputus' || b.supplyStatus === 'terputus'
+              ? 'terputus'
+              : a.supplyStatus === 'terancam' || b.supplyStatus === 'terancam'
+                ? 'terancam'
+                : 'aman';
+          ctx.strokeStyle = SUPPLY_COLORS[worstStatus];
+          ctx.lineWidth = 3.2;
+          ctx.globalAlpha = 0.85;
+          if (edge.type === 'laut') ctx.setLineDash([8, 5]);
+        } else {
+          if (edge.type === 'darat') {
+            ctx.strokeStyle = 'rgba(218, 179, 118, 0.45)';
+            ctx.lineWidth = 2.2;
+          } else if (edge.type === 'sungai') {
+            ctx.strokeStyle = 'rgba(56, 189, 248, 0.65)';
+            ctx.lineWidth = 2.5;
+          } else {
+            ctx.strokeStyle = 'rgba(212, 168, 83, 0.34)';
+            ctx.lineWidth = 1.6;
+            ctx.setLineDash([7, 6]);
+          }
+        }
+
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // 6. Dispatch aiming line
+      if (dispMode !== 'none' && selId && hovId && selId !== hovId) {
+        const src = s.nodes[selId];
+        const dst = s.nodes[hovId];
+        if (src && dst) {
+          ctx.save();
+          ctx.strokeStyle = dispMode === 'army' ? '#f97316' : '#22c55e';
+          ctx.lineWidth = 3;
+          ctx.setLineDash([10, 6]);
+          ctx.beginPath();
+          ctx.moveTo(src.x, src.y);
+          ctx.lineTo(dst.x, dst.y);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+
+      // 7. Nodes
+      const pulse = (Math.sin(now / 260) + 1) * 0.5;
+      for (const node of Object.values(s.nodes)) {
+        const ownerDef = node.ownerFactionId ? FACTIONS_BY_ID[node.ownerFactionId] : undefined;
+        const isSelected = node.id === selId;
+        const isHovered = node.id === hovId;
+        const isPlayerNode = node.ownerFactionId === s.playerFactionId;
+        const r = node.isCapital ? 15 : 11;
+
+        ctx.save();
+
+        // Supply status outer halo
+        if (showSupply && node.ownerFactionId) {
+          ctx.beginPath();
+          ctx.arc(node.x, node.y, r + 6, 0, Math.PI * 2);
+          ctx.strokeStyle = SUPPLY_COLORS[node.supplyStatus];
+          ctx.lineWidth = isPlayerNode ? 3 : 2;
+          ctx.globalAlpha = isPlayerNode ? 0.92 : 0.6;
+          ctx.stroke();
+          ctx.globalAlpha = 1;
+        }
+
+        // Active Siege pulse ring
+        if (node.besiegedByFactionId) {
+          ctx.beginPath();
+          ctx.arc(node.x, node.y, r + 8 + pulse * 5, 0, Math.PI * 2);
+          ctx.strokeStyle = '#ef4444';
+          ctx.lineWidth = 2.5;
+          ctx.stroke();
+        }
+
+        // Active RNG Disaster pulse ring
+        const nodeDisaster = s.activeDisasters.find((d) => d.nodeId === node.id);
+        if (nodeDisaster) {
+          ctx.beginPath();
+          ctx.arc(node.x, node.y, r + 11 + pulse * 6, 0, Math.PI * 2);
+          ctx.strokeStyle = nodeDisaster.severity === 3 ? '#f97316' : '#fb923c';
+          ctx.lineWidth = 2.8;
+          ctx.setLineDash([4, 3]);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+
+        // Dispatch target highlight
+        if (dispMode !== 'none' && selId !== node.id) {
+          const validTarget = dispMode === 'army' || node.ownerFactionId === s.playerFactionId;
+          if (validTarget) {
+            ctx.beginPath();
+            ctx.arc(node.x, node.y, r + 9 + pulse * 3, 0, Math.PI * 2);
+            ctx.strokeStyle = dispMode === 'army' ? 'rgba(249,115,22,0.75)' : 'rgba(34,197,94,0.75)';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+          }
+        }
+
+        // Selection ring
+        if (isSelected || isHovered) {
+          ctx.beginPath();
+          ctx.arc(node.x, node.y, r + 5, 0, Math.PI * 2);
+          ctx.strokeStyle = isSelected ? '#f2cf7e' : 'rgba(242, 207, 126, 0.65)';
+          ctx.lineWidth = isSelected ? 3 : 2;
+          ctx.stroke();
+        }
+
+        // Node circle fill
+        ctx.beginPath();
+        ctx.arc(node.x, node.y, r, 0, Math.PI * 2);
+        ctx.fillStyle = ownerDef ? ownerDef.color : '#475569';
+        ctx.fill();
+        ctx.lineWidth = node.isCapital ? 2.6 : 1.8;
+        ctx.strokeStyle = node.isCapital ? '#fde68a' : '#e2e8f0';
+        ctx.stroke();
+
+        // Consolidation progress arc
+        if (node.consolidationHoursLeft > 0) {
+          const pct = Math.max(0.05, node.consolidationHoursLeft / 72);
+          ctx.beginPath();
+          ctx.arc(node.x, node.y, r + 3.5, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * pct);
+          ctx.strokeStyle = '#f59e0b';
+          ctx.lineWidth = 2.5;
+          ctx.stroke();
+        }
+
+        // Node glyph / crest
+        ctx.fillStyle = '#ffffff';
+        ctx.font = node.isCapital ? '700 13px sans-serif' : '700 11px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(
+          ownerDef && node.isCapital ? ownerDef.crest : NODE_TYPE_GLYPH[node.type] ?? '•',
+          node.x,
+          node.y + 0.5,
+        );
+
+        // Node Label (visible nicely on capitals or zoomed in / hovered / selected)
+        if (node.isCapital || isSelected || isHovered || cam.zoom >= 0.72) {
+          const label = node.name.split(' (')[0];
+          ctx.font = node.isCapital ? '700 11px "Plus Jakarta Sans", sans-serif' : '600 10px "Plus Jakarta Sans", sans-serif';
+          const tw = ctx.measureText(label).width;
+          ctx.fillStyle = 'rgba(7, 25, 22, 0.84)';
+          ctx.fillRect(node.x - tw / 2 - 4, node.y + r + 3, tw + 8, 14);
+          ctx.fillStyle = node.isCapital ? '#f2cf7e' : '#f4ead5';
+          ctx.fillText(label, node.x, node.y + r + 10);
+        }
+
+        // Player Vassal badge
+        if (node.ownerFactionId && s.vassals[node.ownerFactionId]?.overlordFactionId === s.playerFactionId) {
+          ctx.fillStyle = '#a855f7';
+          ctx.font = '700 9px sans-serif';
+          ctx.fillText('VASSAL', node.x, node.y - r - 6);
+        }
+
+        // Disaster floating hazard icon
+        if (nodeDisaster) {
+          ctx.font = '14px sans-serif';
+          ctx.fillText(DISASTER_ICON[nodeDisaster.type], node.x + r + 8, node.y - r - 4);
+        }
+
+        ctx.restore();
+      }
+
+      // 8. Moving Armies & Convoys
+      for (const force of s.movingForces) {
+        const currId = force.path[force.currentSegmentIndex];
+        const nextId = force.path[force.currentSegmentIndex + 1];
+        const a = s.nodes[currId];
+        const b = s.nodes[nextId];
+        if (!a || !b) continue;
+
+        const fx = a.x + (b.x - a.x) * force.segmentProgress;
+        const fy = a.y + (b.y - a.y) * force.segmentProgress;
+        const fDef = FACTIONS_BY_ID[force.factionId];
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(fx, fy, 10, 0, Math.PI * 2);
+        ctx.fillStyle = force.kind === 'convoy' ? '#15803d' : fDef?.color ?? '#f97316';
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = SUPPLY_COLORS[force.supplyStatus];
+        ctx.stroke();
+
+        ctx.fillStyle = '#ffffff';
+        ctx.font = '11px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(force.kind === 'convoy' ? '📦' : '⚔', fx, fy + 0.5);
+
+        const countLabel = force.kind === 'convoy' ? 'Konvoi' : `${totalTroops(force.troops)}`;
+        ctx.font = '700 9px sans-serif';
+        ctx.fillStyle = 'rgba(0,0,0,0.75)';
+        ctx.fillRect(fx - 18, fy - 22, 36, 12);
+        ctx.fillStyle = '#fef3c7';
+        ctx.fillText(countLabel, fx, fy - 16);
+        ctx.restore();
+      }
+
+      ctx.restore();
+      rafId = requestAnimationFrame(render);
+    };
+
+    rafId = requestAnimationFrame(render);
+    return () => cancelAnimationFrame(rafId);
+  }, []);
+
+  const screenToWorld = (clientX: number, clientY: number) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return { wx: 0, wy: 0 };
+    const rect = canvas.getBoundingClientRect();
+    const sx = clientX - rect.left;
+    const sy = clientY - rect.top;
+    return {
+      wx: (sx - camera.x) / camera.zoom,
+      wy: (sy - camera.y) / camera.zoom,
+    };
+  };
+
+  const findNodeAt = (wx: number, wy: number): MapNode | null => {
+    let best: MapNode | null = null;
+    let bestDist = 22;
+    for (const node of Object.values(state.nodes)) {
+      const d = Math.hypot(node.x - wx, node.y - wy);
+      if (d < bestDist) {
+        bestDist = d;
+        best = node;
+      }
+    }
+    return best;
+  };
+
+  const handleMouseDown = (e: React.MouseEvent) => {
+    dragRef.current = {
+      active: true,
+      moved: false,
+      startX: e.clientX,
+      startY: e.clientY,
+      camX: camera.x,
+      camY: camera.y,
+    };
+  };
+
+  const handleMouseMove = (e: React.MouseEvent) => {
+    const { wx, wy } = screenToWorld(e.clientX, e.clientY);
+    const hit = findNodeAt(wx, wy);
+    setHoveredNodeId(hit ? hit.id : null);
+
+    if (!dragRef.current.active) return;
+    const dx = e.clientX - dragRef.current.startX;
+    const dy = e.clientY - dragRef.current.startY;
+    if (Math.hypot(dx, dy) > 5) dragRef.current.moved = true;
+    setCamera((prev) => ({
+      ...prev,
+      x: dragRef.current.camX + dx,
+      y: dragRef.current.camY + dy,
+    }));
+  };
+
+  const handleMouseUp = (e: React.MouseEvent) => {
+    const wasMoved = dragRef.current.moved;
+    dragRef.current.active = false;
+    if (wasMoved) return;
+
+    const { wx, wy } = screenToWorld(e.clientX, e.clientY);
+    const hit = findNodeAt(wx, wy);
+
+    if (dispatchMode !== 'none') {
+      if (hit && hit.id !== selectedNodeId) {
+        onDispatchTarget(hit.id);
+      } else {
+        onCancelDispatch();
+      }
+      return;
+    }
+
+    if (hit) {
+      onSelectNode(hit.id);
+    }
+  };
+
+  const handleWheel = (e: React.WheelEvent) => {
+    e.preventDefault();
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const mx = e.clientX - rect.left;
+    const my = e.clientY - rect.top;
+    const factor = e.deltaY < 0 ? 1.12 : 0.89;
+
+    setCamera((prev) => {
+      const nextZoom = Math.max(0.42, Math.min(1.8, prev.zoom * factor));
+      const scale = nextZoom / prev.zoom;
+      return {
+        zoom: nextZoom,
+        x: mx - (mx - prev.x) * scale,
+        y: my - (my - prev.y) * scale,
+      };
+    });
+  };
+
+  const hoveredNode = hoveredNodeId ? state.nodes[hoveredNodeId] : null;
+  const hoveredFaction = hoveredNode?.ownerFactionId
+    ? FACTIONS_BY_ID[hoveredNode.ownerFactionId]
+    : null;
+
+  return (
+    <div
+      ref={containerRef}
+      style={{ position: 'relative', width: '100%', height: '100%', overflow: 'hidden', userSelect: 'none' }}
+    >
+      <canvas
+        ref={canvasRef}
+        onMouseDown={handleMouseDown}
+        onMouseMove={handleMouseMove}
+        onMouseUp={handleMouseUp}
+        onMouseLeave={() => {
+          dragRef.current.active = false;
+          setHoveredNodeId(null);
+        }}
+        onWheel={handleWheel}
+        style={{
+          width: '100%',
+          height: '100%',
+          display: 'block',
+          cursor: dispatchMode !== 'none' ? 'crosshair' : hoveredNodeId ? 'pointer' : 'grab',
+        }}
+      />
+
+      {/* Dispatch mode banner */}
+      {dispatchMode !== 'none' && selectedNodeId && (
+        <div
+          style={{
+            position: 'absolute',
+            top: 14,
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 20,
+            padding: '8px 16px',
+            borderRadius: 999,
+            background: dispatchMode === 'army' ? 'rgba(154, 52, 18, 0.94)' : 'rgba(20, 83, 45, 0.94)',
+            border: '1px solid #f2cf7e',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 12,
+            boxShadow: '0 8px 24px rgba(0,0,0,0.45)',
+          }}
+        >
+          <span style={{ fontSize: 13, fontWeight: 600 }}>
+            {dispatchMode === 'army'
+              ? `⚔️ Pilih node tujuan pasukan dari ${state.nodes[selectedNodeId]?.name}`
+              : `📦 Pilih node milikmu sebagai tujuan konvoi logistik`}
+          </span>
+          <button
+            onClick={onCancelDispatch}
+            className="btn-ghost"
+            style={{ padding: '3px 10px', borderRadius: 999, fontSize: 12 }}
+          >
+            Batal
+          </button>
+        </div>
+      )}
+
+      {/* Map legend & zoom controls */}
+      <div
+        className="panel-surface"
+        style={{
+          position: 'absolute',
+          bottom: 14,
+          left: 14,
+          padding: '8px 12px',
+          borderRadius: 10,
+          display: 'flex',
+          alignItems: 'center',
+          gap: 14,
+          fontSize: 11,
+          zIndex: 15,
+        }}
+      >
+        <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+          <span style={{ width: 9, height: 9, borderRadius: 99, background: '#22c55e', display: 'inline-block' }} />
+          Supply Aman
+        </span>
+        <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+          <span style={{ width: 9, height: 9, borderRadius: 99, background: '#eab308', display: 'inline-block' }} />
+          Terancam
+        </span>
+        <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+          <span style={{ width: 9, height: 9, borderRadius: 99, background: '#ef4444', display: 'inline-block' }} />
+          Terputus
+        </span>
+        <span style={{ color: 'var(--parchment-muted)' }}>|</span>
+        <span style={{ color: 'var(--gold-bright)' }}>
+          {state.muson === 'barat' ? '💨 Muson Barat (→ Timur +35%)' : '💨 Muson Timur (← Barat +35%)'}
+        </span>
+      </div>
+
+      {/* Hover quick card */}
+      {hoveredNode && (
+        <div
+          className="panel-surface"
+          style={{
+            position: 'absolute',
+            bottom: 58,
+            left: 14,
+            padding: '8px 12px',
+            borderRadius: 10,
+            fontSize: 12,
+            zIndex: 15,
+            minWidth: 220,
+          }}
+        >
+          <div style={{ fontWeight: 700, color: 'var(--gold-bright)' }}>{hoveredNode.name}</div>
+          <div style={{ color: 'var(--parchment-muted)', fontSize: 11, marginTop: 2 }}>
+            {hoveredFaction ? `${hoveredFaction.crest} ${hoveredFaction.name}` : 'Wilayah Netral'} •{' '}
+            Garnisun {totalTroops(hoveredNode.garrison)} • Supply{' '}
+            <strong style={{ color: SUPPLY_COLORS[hoveredNode.supplyStatus] }}>
+              {hoveredNode.supplyStatus.toUpperCase()}
+            </strong>
+          </div>
+        </div>
+      )}
+
+      {/* Zoom buttons */}
+      <div
+        style={{
+          position: 'absolute',
+          bottom: 14,
+          right: selectedNodeId ? 356 : 16,
+          display: 'flex',
+          gap: 6,
+          zIndex: 15,
+          transition: 'right 0.15s ease',
+        }}
+      >
+        <button
+          onClick={() => setCamera((c) => ({ ...c, zoom: Math.min(1.8, c.zoom * 1.15) }))}
+          className="btn-ghost"
+          title="Perbesar Peta"
+          style={{ padding: 8, borderRadius: 8 }}
+        >
+          <ZoomIn size={16} />
+        </button>
+        <button
+          onClick={() => setCamera((c) => ({ ...c, zoom: Math.max(0.42, c.zoom * 0.85) }))}
+          className="btn-ghost"
+          title="Perkecil Peta"
+          style={{ padding: 8, borderRadius: 8 }}
+        >
+          <ZoomOut size={16} />
+        </button>
+        <button
+          onClick={resetOverview}
+          className="btn-ghost"
+          title="Lihat Seluruh Nusantara"
+          style={{ padding: '6px 10px', borderRadius: 8, fontSize: 11, display: 'flex', alignItems: 'center', gap: 5 }}
+        >
+          <LocateFixed size={15} />
+          Seluruh Nusantara
+        </button>
+      </div>
+    </div>
+  );
+};

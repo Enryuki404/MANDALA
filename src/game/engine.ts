@@ -1,0 +1,1833 @@
+import { FACTIONS, FACTIONS_BY_ID } from './factions';
+import { buildInitialNodes, buildMapEdges } from './mapData';
+import {
+  ActiveDisaster,
+  ArmyComposition,
+  BuildingType,
+  CasusBelli,
+  DiplomaticRelation,
+  DisasterType,
+  FactionState,
+  FactionTier,
+  GameNotification,
+  GameState,
+  MapEdge,
+  MapNode,
+  MovingForce,
+  PrasastiEntry,
+  Proposal,
+  ProposalType,
+  ResourcePool,
+  UnitType,
+} from './types';
+
+export const UNIT_COSTS: Record<UnitType, Partial<ResourcePool>> = {
+  infanteri: { beras: 18, besi: 6, emas: 4 },
+  pemanah: { beras: 16, kayu: 10, emas: 5 },
+  kavaleri: { beras: 28, besi: 10, garam: 6, emas: 12 },
+  meriam: { kayu: 22, besi: 28, emas: 24 },
+  armada: { kayu: 35, besi: 10, garam: 10, emas: 18 },
+};
+
+export const UNIT_POWER: Record<UnitType, number> = {
+  infanteri: 1.0,
+  pemanah: 1.15,
+  kavaleri: 1.65,
+  meriam: 2.6,
+  armada: 1.85,
+};
+
+export const BUILDING_COSTS: Record<BuildingType, Partial<ResourcePool>> = {
+  sawah: { kayu: 60, emas: 35 },
+  lumbung: { kayu: 80, beras: 40, emas: 45 },
+  barak: { kayu: 90, besi: 45, emas: 60 },
+  benteng: { kayu: 120, besi: 70, emas: 80 },
+  pelabuhan: { kayu: 130, garam: 25, emas: 90 },
+};
+
+export const TIER_REQUIREMENTS: Record<
+  FactionTier,
+  { next: FactionTier | null; label: string; minNodes: number; cost: Partial<ResourcePool> }
+> = {
+  dusun: {
+    next: 'desa',
+    label: 'Dusun',
+    minNodes: 1,
+    cost: { beras: 160, kayu: 120, emas: 80 },
+  },
+  desa: {
+    next: 'kadipaten',
+    label: 'Desa',
+    minNodes: 2,
+    cost: { beras: 350, kayu: 240, besi: 100, emas: 180 },
+  },
+  kadipaten: {
+    next: 'kerajaan',
+    label: 'Kadipaten',
+    minNodes: 4,
+    cost: { beras: 650, kayu: 420, besi: 220, rempah: 120, emas: 360 },
+  },
+  kerajaan: {
+    next: null,
+    label: 'Kerajaan / Kesultanan',
+    minNodes: 4,
+    cost: {},
+  },
+};
+
+export const CASUS_BELLI_LABELS: Record<CasusBelli, string> = {
+  perebutan_pelabuhan: 'Perebutan Pelabuhan Strategis',
+  balas_raid_supply: 'Pembalasan Sabotase Jalur Supply',
+  ekspansi_mandala: 'Penegakan Cakrawala Mandala',
+  pembebasan_vassal: 'Pembebasan Wilayah Vassal',
+};
+
+let uidCounter = 1;
+function nextId(prefix: string): string {
+  uidCounter += 1;
+  return `${prefix}_${uidCounter}_${Math.floor(Math.random() * 9999)}`;
+}
+
+export function relationKey(a: string, b: string): string {
+  return a < b ? `${a}__${b}` : `${b}__${a}`;
+}
+
+export function getRelation(state: GameState, a: string, b: string): DiplomaticRelation {
+  if (a === b) return 'aliansi';
+  return state.relations[relationKey(a, b)] ?? 'damai';
+}
+
+export function setRelation(state: GameState, a: string, b: string, rel: DiplomaticRelation): void {
+  if (a === b) return;
+  state.relations[relationKey(a, b)] = rel;
+}
+
+export function totalTroops(comp: ArmyComposition): number {
+  return comp.infanteri + comp.pemanah + comp.kavaleri + comp.meriam + comp.armada;
+}
+
+export function computeArmyPower(
+  comp: ArmyComposition,
+  factionId: string | null,
+  includeNavalBonus: boolean,
+): number {
+  const f = factionId ? FACTIONS_BY_ID[factionId] : undefined;
+  const landMult = f ? f.modifiers.landCombat : 1;
+  const siegeMult = f ? f.modifiers.siegePower : 1;
+  const seaMult = f && includeNavalBonus ? f.modifiers.seaSpeed : 1;
+
+  return (
+    comp.infanteri * UNIT_POWER.infanteri * landMult +
+    comp.pemanah * UNIT_POWER.pemanah * landMult +
+    comp.kavaleri * UNIT_POWER.kavaleri * landMult +
+    comp.meriam * UNIT_POWER.meriam * siegeMult +
+    comp.armada * UNIT_POWER.armada * seaMult
+  );
+}
+
+export function canAfford(pool: ResourcePool, cost: Partial<ResourcePool>): boolean {
+  for (const [k, v] of Object.entries(cost)) {
+    if (v && (pool[k as keyof ResourcePool] ?? 0) < v) return false;
+  }
+  return true;
+}
+
+export function spendResources(pool: ResourcePool, cost: Partial<ResourcePool>): void {
+  for (const [k, v] of Object.entries(cost)) {
+    if (v) pool[k as keyof ResourcePool] = Math.max(0, pool[k as keyof ResourcePool] - v);
+  }
+}
+
+export function addResources(pool: ResourcePool, gain: Partial<ResourcePool>): void {
+  for (const [k, v] of Object.entries(gain)) {
+    if (v) pool[k as keyof ResourcePool] += v;
+  }
+}
+
+export function getFactionNodes(state: GameState, factionId: string): MapNode[] {
+  return Object.values(state.nodes).filter((n) => n.ownerFactionId === factionId);
+}
+
+function emptyPool(fill = 0): ResourcePool {
+  return { beras: fill, kayu: fill, besi: fill, garam: fill, rempah: fill, emas: fill };
+}
+
+function addNotification(
+  state: GameState,
+  text: string,
+  tone: GameNotification['tone'] = 'info',
+): void {
+  const item: GameNotification = {
+    id: nextId('notif'),
+    text,
+    tone,
+    day: state.day,
+    hour: state.hour,
+  };
+  state.notifications = [item, ...state.notifications].slice(0, 14);
+}
+
+function addPrasasti(
+  state: GameState,
+  category: PrasastiEntry['category'],
+  text: string,
+): void {
+  const entry: PrasastiEntry = {
+    id: nextId('prasasti'),
+    day: state.day,
+    hour: state.hour,
+    minute: state.minute,
+    category,
+    text,
+  };
+  state.prasasti = [entry, ...state.prasasti].slice(0, 80);
+}
+
+export function createInitialState(playerFactionId: string): GameState {
+  const nodes = buildInitialNodes();
+  const edges = buildMapEdges(nodes);
+  const factions: Record<string, FactionState> = {};
+
+  for (const def of FACTIONS) {
+    const isPlayer = def.id === playerFactionId;
+    factions[def.id] = {
+      id: def.id,
+      tier: isPlayer ? 'desa' : 'desa',
+      resources: {
+        beras: isPlayer ? 420 : 380,
+        kayu: isPlayer ? 320 : 280,
+        besi: isPlayer ? 160 : 140,
+        garam: isPlayer ? 140 : 120,
+        rempah: isPlayer ? 110 : 100,
+        emas: isPlayer ? 260 : 220,
+      },
+      ratesPerHour: emptyPool(0),
+      taxRate: 5,
+      treasuryEmas: 250,
+      council: {
+        adipati: isPlayer ? 'Kamu (Adipati)' : def.commander.name,
+        senopati: def.commander.name,
+        syahbandar: `Syahbandar ${def.capitalName}`,
+        bendahara: `Bendahara ${def.capitalName}`,
+      },
+      candiAgungProgress: 0,
+      candiAgungActive: false,
+      protectionHoursLeft: 0,
+      aiCooldownHours: 2 + Math.random() * 5,
+      contributionPoints: 120,
+    };
+  }
+
+  const state: GameState = {
+    playerFactionId,
+    speed: 60,
+    totalGameMinutes: 8 * 60, // Hari 1, 08:00 WIB
+    day: 1,
+    hour: 8,
+    minute: 0,
+    muson: 'barat',
+    musonDaysLeft: 7,
+    isSiegeWindow: false,
+    nodes,
+    edges,
+    factions,
+    movingForces: [],
+    relations: {},
+    wars: [],
+    vassals: {},
+    proposals: [],
+    prasasti: [],
+    pendingMandalaChoice: null,
+    winnerFactionId: null,
+    activeDisasters: [],
+    nextDisasterCooldownHours: 10 + Math.random() * 12,
+    notifications: [],
+  };
+
+  const playerDef = FACTIONS_BY_ID[playerFactionId];
+  addPrasasti(
+    state,
+    'politik',
+    `Season 1 dimulai! ${playerDef.name} resmi menegakkan Balai di ${playerDef.capitalName}. Angin Muson Barat berhembus selama 7 hari.`,
+  );
+
+  // Seed one initial friendly proposal in player's Balai Musyawarah so voting can be tried right away
+  state.proposals.push({
+    id: nextId('prop'),
+    factionId: playerFactionId,
+    proposerName: `Syahbandar ${playerDef.capitalName}`,
+    type: 'proyek_benteng',
+    title: `Perkuat Lumbung & Pertahanan ${playerDef.capitalName}`,
+    description:
+      'Dewan mengusulkan pengalokasian kas bersama (100 Emas) untuk meningkatkan moral garnisun dan kesiapan jalur supply awal.',
+    votesFor: 4,
+    votesAgainst: 1,
+    playerVoted: null,
+    hoursLeft: 3,
+    status: 'voting',
+  });
+
+  recomputeSupplyAndRates(state);
+  addNotification(
+    state,
+    `Selamat datang, Adipati ${playerDef.name}! Periksa jalur supply dan perluas wilayah ke node sekitar.`,
+    'success',
+  );
+
+  return state;
+}
+
+function buildAdjacency(edges: MapEdge[]): Record<string, { to: string; edge: MapEdge }[]> {
+  const adj: Record<string, { to: string; edge: MapEdge }[]> = {};
+  for (const e of edges) {
+    if (!adj[e.from]) adj[e.from] = [];
+    if (!adj[e.to]) adj[e.to] = [];
+    adj[e.from].push({ to: e.to, edge: e });
+    adj[e.to].push({ to: e.from, edge: e });
+  }
+  return adj;
+}
+
+export function findShortestPath(
+  state: GameState,
+  startId: string,
+  endId: string,
+): { path: string[]; edges: MapEdge[] } | null {
+  if (startId === endId) return { path: [startId], edges: [] };
+  const adj = buildAdjacency(state.edges);
+
+  const dist: Record<string, number> = { [startId]: 0 };
+  const prev: Record<string, { nodeId: string; edge: MapEdge } | null> = { [startId]: null };
+  const visited = new Set<string>();
+  const queue = [startId];
+
+  while (queue.length > 0) {
+    queue.sort((a, b) => (dist[a] ?? Infinity) - (dist[b] ?? Infinity));
+    const curr = queue.shift()!;
+    if (curr === endId) break;
+    if (visited.has(curr)) continue;
+    visited.add(curr);
+
+    for (const next of adj[curr] ?? []) {
+      if (visited.has(next.to)) continue;
+      const alt = (dist[curr] ?? Infinity) + next.edge.distance;
+      if (alt < (dist[next.to] ?? Infinity)) {
+        dist[next.to] = alt;
+        prev[next.to] = { nodeId: curr, edge: next.edge };
+        queue.push(next.to);
+      }
+    }
+  }
+
+  if (!prev[endId]) return null;
+
+  const path: string[] = [];
+  const edges: MapEdge[] = [];
+  let cursor: string | null = endId;
+  while (cursor) {
+    path.unshift(cursor);
+    const p: { nodeId: string; edge: MapEdge } | null = prev[cursor] ?? null;
+    if (p) edges.unshift(p.edge);
+    cursor = p ? p.nodeId : null;
+  }
+  return { path, edges };
+}
+
+function getSupplyGroupFactions(state: GameState, factionId: string): Set<string> {
+  const allowed = new Set<string>([factionId]);
+  // Vassals open supply lines for their overlord, and overlord supplies vassal
+  for (const pact of Object.values(state.vassals)) {
+    if (pact.overlordFactionId === factionId) allowed.add(pact.vassalFactionId);
+    if (pact.vassalFactionId === factionId) allowed.add(pact.overlordFactionId);
+  }
+  return allowed;
+}
+
+export function recomputeSupplyAndRates(state: GameState): void {
+  const adj = buildAdjacency(state.edges);
+
+  // 1. Determine supply status per owned node via BFS from hubs
+  for (const node of Object.values(state.nodes)) {
+    if (!node.ownerFactionId) {
+      node.supplyStatus = 'terputus';
+      continue;
+    }
+
+    const owner = node.ownerFactionId;
+    const allowedFactions = getSupplyGroupFactions(state, owner);
+    const allNodes = Object.values(state.nodes);
+
+    // Hubs: capitals OR nodes with lumbung >= 1 / pelabuhan >= 1 owned by allowed factions
+    const hubs = allNodes.filter(
+      (n) =>
+        n.ownerFactionId &&
+        allowedFactions.has(n.ownerFactionId) &&
+        (n.isCapital || n.buildings.lumbung >= 1 || n.buildings.pelabuhan >= 1),
+    );
+
+    const hopDist: Record<string, number> = {};
+    const q: string[] = [];
+    for (const h of hubs) {
+      hopDist[h.id] = 0;
+      q.push(h.id);
+    }
+
+    while (q.length > 0) {
+      const curr = q.shift()!;
+      for (const next of adj[curr] ?? []) {
+        const targetNode = state.nodes[next.to];
+        if (!targetNode.ownerFactionId || !allowedFactions.has(targetNode.ownerFactionId)) continue;
+        if (hopDist[next.to] === undefined || hopDist[curr] + 1 < hopDist[next.to]) {
+          hopDist[next.to] = hopDist[curr] + 1;
+          q.push(next.to);
+        }
+      }
+    }
+
+    const d = hopDist[node.id];
+    const hasEnemyNeighbor = (adj[node.id] ?? []).some((nb) => {
+      const nbOwner = state.nodes[nb.to].ownerFactionId;
+      return nbOwner !== null && nbOwner !== owner && getRelation(state, owner, nbOwner) === 'perang';
+    });
+
+    const activeDisaster = state.activeDisasters.find((d) => d.nodeId === node.id);
+
+    if (d === undefined || activeDisaster?.severity === 3) {
+      node.supplyStatus = 'terputus';
+    } else if (d >= 3 || hasEnemyNeighbor || node.besiegedByFactionId !== null || activeDisaster) {
+      node.supplyStatus = 'terancam';
+    } else {
+      node.supplyStatus = 'aman';
+    }
+  }
+
+  // 2. Supply status for moving forces
+  for (const force of state.movingForces) {
+    const currentNodeId = force.path[force.currentSegmentIndex] ?? force.fromNodeId;
+    const currentNode = state.nodes[currentNodeId];
+    const originNode = state.nodes[force.fromNodeId];
+    const allowed = getSupplyGroupFactions(state, force.factionId);
+
+    if (currentNode?.ownerFactionId && allowed.has(currentNode.ownerFactionId)) {
+      force.supplyStatus = currentNode.supplyStatus;
+    } else if (originNode?.ownerFactionId && allowed.has(originNode.ownerFactionId)) {
+      force.supplyStatus = originNode.supplyStatus === 'terputus' ? 'terputus' : 'terancam';
+    } else {
+      force.supplyStatus = 'terputus';
+    }
+  }
+
+  // 3. Recompute ratesPerHour for every faction
+  for (const faction of Object.values(state.factions)) {
+    const def = FACTIONS_BY_ID[faction.id];
+    const rates = emptyPool(0);
+    const owned = getFactionNodes(state, faction.id);
+
+    for (const node of owned) {
+      const supplyMult =
+        node.supplyStatus === 'aman' ? 1 : node.supplyStatus === 'terancam' ? 0.78 : 0.45;
+      const consolMult = node.consolidationHoursLeft > 0 ? 0.65 : 1;
+      const disaster = state.activeDisasters.find((d) => d.nodeId === node.id);
+      const allDisasterMult =
+        disaster && (disaster.type === 'gempa_bumi' || disaster.type === 'tsunami')
+          ? 0.6
+          : disaster?.type === 'badai_laut'
+            ? 0.75
+            : 1;
+      const berasDisasterMult =
+        disaster && (disaster.type === 'kemarau_panjang' || disaster.type === 'gunung_meletus')
+          ? 0.45
+          : 1;
+      const mult = supplyMult * consolMult * allDisasterMult;
+
+      const sawahBonus = 1 + node.buildings.sawah * 0.22;
+      const portBonus = 1 + node.buildings.pelabuhan * 0.18;
+
+      rates.beras +=
+        (node.baseProduction.beras ?? 0) * sawahBonus * def.modifiers.berasProd * mult * berasDisasterMult;
+      rates.kayu += (node.baseProduction.kayu ?? 0) * def.modifiers.kayuProd * mult;
+      rates.besi += (node.baseProduction.besi ?? 0) * def.modifiers.besiProd * mult;
+      rates.garam += (node.baseProduction.garam ?? 0) * portBonus * def.modifiers.garamProd * mult;
+      rates.rempah += (node.baseProduction.rempah ?? 0) * def.modifiers.rempahProd * mult;
+      rates.emas +=
+        ((node.baseProduction.emas ?? 0) * portBonus + (node.isCapital ? faction.taxRate * 2 : 0)) *
+        def.modifiers.emasProd *
+        mult;
+
+      // Troop upkeep in beras
+      const count = totalTroops(node.garrison);
+      rates.beras -= count * 0.08;
+    }
+
+    // Moving army upkeep
+    for (const force of state.movingForces) {
+      if (force.factionId !== faction.id) continue;
+      const count = totalTroops(force.troops);
+      rates.beras -= count * 0.11;
+      rates.garam -= count * 0.04;
+    }
+
+    // Vassal upeti flow
+    const asVassal = state.vassals[faction.id];
+    if (asVassal) {
+      const r = asVassal.upetiRate;
+      rates.beras *= 1 - r;
+      rates.rempah *= 1 - r;
+      rates.emas *= 1 - r;
+    }
+
+    for (const pact of Object.values(state.vassals)) {
+      if (pact.overlordFactionId === faction.id) {
+        const vassalNodes = getFactionNodes(state, pact.vassalFactionId);
+        const vassalEmas = vassalNodes.length * 10 * def.modifiers.vassalUpetiBonus;
+        const vassalBeras = vassalNodes.length * 14 * def.modifiers.vassalUpetiBonus;
+        const vassalRempah = vassalNodes.length * 8 * def.modifiers.vassalUpetiBonus;
+        rates.emas += vassalEmas;
+        rates.beras += vassalBeras;
+        rates.rempah += vassalRempah;
+      }
+    }
+
+    faction.ratesPerHour = {
+      beras: Math.round(rates.beras * 10) / 10,
+      kayu: Math.round(rates.kayu * 10) / 10,
+      besi: Math.round(rates.besi * 10) / 10,
+      garam: Math.round(rates.garam * 10) / 10,
+      rempah: Math.round(rates.rempah * 10) / 10,
+      emas: Math.round(rates.emas * 10) / 10,
+    };
+  }
+}
+
+function getEdgeSpeedFactor(state: GameState, edge: MapEdge, factionId: string, movingFromId: string): number {
+  const def = FACTIONS_BY_ID[factionId];
+  const fromNode = state.nodes[movingFromId];
+  const toId = edge.from === movingFromId ? edge.to : edge.from;
+  const toNode = state.nodes[toId];
+
+  if (edge.type === 'darat') {
+    return 95 * (def ? (def.modifiers.landCombat > 1.1 ? 1.1 : 1) : 1);
+  }
+  if (edge.type === 'sungai') {
+    return 115 * (def ? Math.max(1, def.modifiers.seaSpeed * 0.95) : 1);
+  }
+
+  // Laut edge affected by Angin Muson and active sea disasters (tsunami / badai laut)
+  const dx = toNode.x - fromNode.x;
+  let musonFactor = 1.0;
+  if (state.muson === 'barat') {
+    musonFactor = dx >= 0 ? 1.35 : 0.75;
+  } else {
+    musonFactor = dx <= 0 ? 1.35 : 0.75;
+  }
+  const hasSeaDisaster = state.activeDisasters.some(
+    (d) =>
+      (d.type === 'tsunami' || d.type === 'badai_laut') &&
+      (d.nodeId === edge.from || d.nodeId === edge.to),
+  );
+  return 105 * (def ? def.modifiers.seaSpeed : 1) * musonFactor * (hasSeaDisaster ? 0.5 : 1);
+}
+
+function applyAttrition(comp: ArmyComposition, ratio: number): void {
+  comp.infanteri = Math.max(0, Math.floor(comp.infanteri * (1 - ratio)));
+  comp.pemanah = Math.max(0, Math.floor(comp.pemanah * (1 - ratio)));
+  comp.kavaleri = Math.max(0, Math.floor(comp.kavaleri * (1 - ratio)));
+  comp.meriam = Math.max(0, Math.floor(comp.meriam * (1 - ratio)));
+  comp.armada = Math.max(0, Math.floor(comp.armada * (1 - ratio)));
+}
+
+function resolveArrival(state: GameState, force: MovingForce): void {
+  const target = state.nodes[force.toNodeId];
+  if (!target) return;
+
+  const isPlayerInvolved =
+    force.factionId === state.playerFactionId || target.ownerFactionId === state.playerFactionId;
+  const attackerDef = FACTIONS_BY_ID[force.factionId];
+
+  // 1. Supply Convoy arrival
+  if (force.kind === 'convoy') {
+    if (target.ownerFactionId === force.factionId) {
+      addResources(state.factions[force.factionId].resources, force.cargo);
+      target.morale = Math.min(100, target.morale + 14);
+      target.rebellionRisk = Math.max(0, target.rebellionRisk - 20);
+      if (isPlayerInvolved) {
+        addNotification(state, `Konvoi perbekalan tiba selamat di ${target.name}. Moral & stabilitas pulih!`, 'success');
+      }
+    }
+    return;
+  }
+
+  // 2. Reinforce friendly node
+  if (target.ownerFactionId === force.factionId || force.mission === 'reinforce') {
+    if (target.ownerFactionId === force.factionId) {
+      target.garrison.infanteri += force.troops.infanteri;
+      target.garrison.pemanah += force.troops.pemanah;
+      target.garrison.kavaleri += force.troops.kavaleri;
+      target.garrison.meriam += force.troops.meriam;
+      target.garrison.armada += force.troops.armada;
+      target.morale = Math.min(100, Math.round((target.morale + force.morale) / 2));
+      if (isPlayerInvolved) {
+        addNotification(state, `Bala bantuan tiba di ${target.name}.`, 'info');
+      }
+    }
+    return;
+  }
+
+  // 3. Attack neutral or enemy node
+  const defenderId = target.ownerFactionId;
+  const defenderDef = defenderId ? FACTIONS_BY_ID[defenderId] : undefined;
+
+  // Check peaceful status before battle unless neutral
+  if (defenderId && getRelation(state, force.factionId, defenderId) !== 'perang') {
+    // Check if an active war exists
+    const war = state.wars.find(
+      (w) =>
+        w.status === 'aktif' &&
+        ((w.attackerId === force.factionId && w.defenderId === defenderId) ||
+          (w.defenderId === force.factionId && w.attackerId === defenderId)),
+    );
+    if (!war) {
+      // Return or peacefully turn back if truce/peace was signed mid-march
+      const home = state.nodes[force.fromNodeId];
+      if (home && home.ownerFactionId === force.factionId) {
+        home.garrison.infanteri += force.troops.infanteri;
+        home.garrison.pemanah += force.troops.pemanah;
+        home.garrison.kavaleri += force.troops.kavaleri;
+        home.garrison.meriam += force.troops.meriam;
+        home.garrison.armada += force.troops.armada;
+      }
+      return;
+    }
+  }
+
+  let attPower = computeArmyPower(force.troops, force.factionId, true);
+  if (force.supplyStatus === 'terancam') attPower *= 0.85;
+  if (force.supplyStatus === 'terputus') attPower *= 0.6;
+  attPower *= Math.max(0.4, force.morale / 100);
+  if (force.commanderId && attackerDef) {
+    attPower *= 1 + attackerDef.commander.combatBonus;
+  }
+
+  let defPower = computeArmyPower(target.garrison, defenderId, true);
+  const fortBonus = 1 + target.buildings.benteng * 0.25 + (target.isCapital ? 0.2 : 0);
+  const defMod = defenderDef ? defenderDef.modifiers.defenseBonus : 1;
+  const defSupplyMult =
+    target.supplyStatus === 'aman' ? 1 : target.supplyStatus === 'terancam' ? 0.8 : 0.55;
+  defPower *= fortBonus * defMod * defSupplyMult * Math.max(0.45, target.morale / 100);
+
+  if (attPower > defPower) {
+    const lossRatio = Math.min(0.65, (defPower / Math.max(1, attPower)) * 0.65);
+
+    // Capital fall rule: ONLY during Siege Window (19.00-22.00 WIB)!
+    if (target.isCapital && defenderId !== null && !state.isSiegeWindow) {
+      applyAttrition(target.garrison, 0.45);
+      target.morale = Math.max(20, target.morale - 22);
+      target.besiegedByFactionId = force.factionId;
+      target.siegeProgress = Math.min(95, target.siegeProgress + 40);
+      applyAttrition(force.troops, lossRatio * 0.5);
+
+      // Surviving attackers hold siege or withdraw back to origin with loot
+      const home = state.nodes[force.fromNodeId];
+      if (home && home.ownerFactionId === force.factionId) {
+        home.garrison.infanteri += force.troops.infanteri;
+        home.garrison.pemanah += force.troops.pemanah;
+        home.garrison.kavaleri += force.troops.kavaleri;
+        home.garrison.meriam += force.troops.meriam;
+        home.garrison.armada += force.troops.armada;
+      }
+
+      addResources(state.factions[force.factionId].resources, { beras: 45, emas: 30 });
+      if (isPlayerInvolved) {
+        addNotification(
+          state,
+          `Raid di ${target.name} berhasil melemahkan garnisun! Balai Ibukota hanya bisa direbut saat Siege Window (19.00–22.00 WIB).`,
+          'warn',
+        );
+      }
+      return;
+    }
+
+    // Node captured!
+    applyAttrition(force.troops, lossRatio);
+    const oldOwnerId = target.ownerFactionId;
+    target.ownerFactionId = force.factionId;
+    target.garrison = {
+      infanteri: Math.max(15, force.troops.infanteri),
+      pemanah: force.troops.pemanah,
+      kavaleri: force.troops.kavaleri,
+      meriam: force.troops.meriam,
+      armada: force.troops.armada,
+    };
+    target.morale = 70;
+    target.besiegedByFactionId = null;
+    target.siegeProgress = 0;
+    target.consolidationHoursLeft = 72;
+    target.rebellionRisk = 45;
+
+    state.factions[force.factionId].contributionPoints += target.isCapital ? 120 : 45;
+
+    if (oldOwnerId && target.isCapital) {
+      const oldFactionNodes = getFactionNodes(state, oldOwnerId);
+      // If player captured an AI capital, offer Mandala Vassal choice!
+      if (force.factionId === state.playerFactionId) {
+        state.pendingMandalaChoice = {
+          capturedNodeId: target.id,
+          defeatedFactionId: oldOwnerId,
+          victorFactionId: force.factionId,
+        };
+      } else if (oldFactionNodes.length === 0) {
+        // AI converts defeated rival into Mandala vassal rather than erasing them
+        target.ownerFactionId = oldOwnerId;
+        target.isCapital = true;
+        target.garrison = { infanteri: 40, pemanah: 20, kavaleri: 5, meriam: 0, armada: 10 };
+        state.vassals[oldOwnerId] = {
+          vassalFactionId: oldOwnerId,
+          overlordFactionId: force.factionId,
+          upetiRate: 0.15,
+          startedDay: state.day,
+        };
+        setRelation(state, force.factionId, oldOwnerId, 'damai');
+        addPrasasti(
+          state,
+          'vassal',
+          `${defenderDef?.name ?? oldOwnerId} tunduk ke dalam lingkar Mandala ${attackerDef.name} dan membayar upeti berkala.`,
+        );
+      }
+    }
+
+    if (oldOwnerId && oldOwnerId !== force.factionId) {
+      const war = state.wars.find(
+        (w) =>
+          w.status === 'aktif' &&
+          ((w.attackerId === force.factionId && w.defenderId === oldOwnerId) ||
+            (w.defenderId === force.factionId && w.attackerId === oldOwnerId)),
+      );
+      if (war) {
+        if (war.defenderId === oldOwnerId) war.warExhaustionDefender = Math.min(100, war.warExhaustionDefender + 25);
+        else war.warExhaustionAttacker = Math.min(100, war.warExhaustionAttacker + 25);
+      }
+    }
+
+    addPrasasti(
+      state,
+      'perang',
+      `${attackerDef.name} merebut ${target.name}${oldOwnerId && defenderDef ? ` dari ${defenderDef.name}` : ' (wilayah netral)'}.`,
+    );
+
+    if (isPlayerInvolved) {
+      addNotification(
+        state,
+        `${attackerDef.name} merebut ${target.name}! Masa Konsolidasi 72 jam dimulai.`,
+        force.factionId === state.playerFactionId ? 'success' : 'danger',
+      );
+    }
+  } else {
+    // Defender wins
+    const lossRatio = Math.min(0.7, (attPower / Math.max(1, defPower)) * 0.6);
+    applyAttrition(target.garrison, lossRatio);
+    target.morale = Math.max(35, target.morale - 8);
+    if (isPlayerInvolved) {
+      addNotification(
+        state,
+        `Serangan ${attackerDef.name} ke ${target.name} berhasil dipatahkan pertahanan garnisun!`,
+        target.ownerFactionId === state.playerFactionId ? 'success' : 'warn',
+      );
+    }
+  }
+}
+
+function resolveProposal(state: GameState, prop: Proposal): void {
+  const f = state.factions[prop.factionId];
+  const def = FACTIONS_BY_ID[prop.factionId];
+  if (!f || !def) {
+    prop.status = 'ditolak';
+    return;
+  }
+
+  const passed = prop.votesFor > prop.votesAgainst;
+  prop.status = passed ? 'lulus' : 'ditolak';
+
+  if (!passed) {
+    addPrasasti(state, 'politik', `Balai Musyawarah ${def.name} menolak usulan "${prop.title}".`);
+    if (prop.factionId === state.playerFactionId) {
+      addNotification(state, `Voting ditolak: ${prop.title}`, 'warn');
+    }
+    return;
+  }
+
+  if (prop.type === 'declare_war' && prop.targetFactionId) {
+    const targetId = prop.targetFactionId;
+    const targetDef = FACTIONS_BY_ID[targetId];
+    const existing = state.wars.find(
+      (w) =>
+        (w.attackerId === prop.factionId && w.defenderId === targetId) ||
+        (w.defenderId === prop.factionId && w.attackerId === targetId),
+    );
+    if (!existing && targetDef) {
+      state.wars.push({
+        id: nextId('war'),
+        attackerId: prop.factionId,
+        defenderId: targetId,
+        casusBelli: prop.casusBelli ?? 'ekspansi_mandala',
+        status: 'ultimatum',
+        ultimatumHoursLeft: 3,
+        warExhaustionAttacker: 0,
+        warExhaustionDefender: 0,
+        startedDay: state.day,
+      });
+      addPrasasti(
+        state,
+        'perang',
+        `Balai ${def.name} mengesahkan Ultimatum Perang (3 jam) terhadap ${targetDef.name} (${CASUS_BELLI_LABELS[prop.casusBelli ?? 'ekspansi_mandala']}).`,
+      );
+      if (prop.factionId === state.playerFactionId || targetId === state.playerFactionId) {
+        addNotification(
+          state,
+          `Ultimatum Perang 3 jam: ${def.name} → ${targetDef.name}!`,
+          'danger',
+        );
+      }
+    }
+  } else if (prop.type === 'gencatan_senjata' && prop.targetFactionId) {
+    const targetId = prop.targetFactionId;
+    state.wars = state.wars.filter(
+      (w) =>
+        !(
+          (w.attackerId === prop.factionId && w.defenderId === targetId) ||
+          (w.defenderId === prop.factionId && w.attackerId === targetId)
+        ),
+    );
+    setRelation(state, prop.factionId, targetId, 'damai');
+    const targetDef = FACTIONS_BY_ID[targetId];
+    addPrasasti(state, 'diplomasi', `${def.name} dan ${targetDef?.name ?? targetId} menyepakati gencatan senjata.`);
+  } else if (prop.type === 'pajak' && prop.taxValue !== undefined) {
+    f.taxRate = Math.max(0, Math.min(10, prop.taxValue));
+    addPrasasti(state, 'politik', `Balai ${def.name} menetapkan pajak wilayah sebesar ${f.taxRate}%.`);
+  } else if (prop.type === 'proyek_benteng') {
+    for (const node of getFactionNodes(state, prop.factionId)) {
+      node.morale = Math.min(100, node.morale + 12);
+      node.rebellionRisk = Math.max(0, node.rebellionRisk - 15);
+    }
+    addPrasasti(state, 'politik', `Proyek perbatasan ${def.name} selesai: moral & kesiapan jalur supply meningkat.`);
+  } else if (prop.type === 'candi_agung') {
+    f.candiAgungActive = true;
+    addPrasasti(
+      state,
+      'keajaiban',
+      `${def.name} memulai pembangunan Candi Agung Hegemoni Nusantara!`,
+    );
+    addNotification(state, `${def.name} mulai membangun Candi Agung!`, 'warn');
+  }
+
+  if (prop.factionId === state.playerFactionId) {
+    addNotification(state, `Musyawarah disahkan: ${prop.title}`, 'success');
+  }
+}
+
+function runAiStep(state: GameState, deltaHours: number): void {
+  for (const f of Object.values(state.factions)) {
+    if (f.id === state.playerFactionId) continue;
+    f.aiCooldownHours -= deltaHours;
+    if (f.aiCooldownHours > 0) continue;
+    f.aiCooldownHours = 6 + Math.random() * 10;
+
+    const myNodes = getFactionNodes(state, f.id);
+    if (myNodes.length === 0) continue;
+
+    // 1. Upgrade sawah / lumbung occasionally
+    const cap = myNodes.find((n) => n.isCapital) ?? myNodes[0];
+    if (f.resources.kayu >= 90 && f.resources.emas >= 60 && cap.buildings.sawah < 4) {
+      spendResources(f.resources, BUILDING_COSTS.sawah);
+      cap.buildings.sawah += 1;
+    }
+
+    // 2. Recruit a few garrison troops
+    if (f.resources.beras >= 160 && f.resources.emas >= 70 && totalTroops(cap.garrison) < 420) {
+      cap.garrison.infanteri += 8;
+      cap.garrison.pemanah += 4;
+      spendResources(f.resources, { beras: 100, kayu: 35, emas: 45 });
+    }
+
+    // 3. Occasionally expand to adjacent neutral node if strong enough
+    const adj = buildAdjacency(state.edges);
+    if (totalTroops(cap.garrison) >= 140 && state.movingForces.filter((m) => m.factionId === f.id).length < 2) {
+      for (const n of myNodes) {
+        const neutralNb = (adj[n.id] ?? []).find((nb) => state.nodes[nb.to].ownerFactionId === null);
+        if (neutralNb && totalTroops(n.garrison) >= 95) {
+          const sendTroops: ArmyComposition = {
+            infanteri: Math.floor(n.garrison.infanteri * 0.55),
+            pemanah: Math.floor(n.garrison.pemanah * 0.5),
+            kavaleri: Math.floor(n.garrison.kavaleri * 0.5),
+            meriam: 0,
+            armada: Math.floor(n.garrison.armada * 0.5),
+          };
+          n.garrison.infanteri -= sendTroops.infanteri;
+          n.garrison.pemanah -= sendTroops.pemanah;
+          n.garrison.kavaleri -= sendTroops.kavaleri;
+          n.garrison.armada -= sendTroops.armada;
+          state.movingForces.push({
+            id: nextId('force'),
+            kind: 'army',
+            factionId: f.id,
+            commanderId: FACTIONS_BY_ID[f.id].commander.id,
+            fromNodeId: n.id,
+            toNodeId: neutralNb.to,
+            path: [n.id, neutralNb.to],
+            currentSegmentIndex: 0,
+            segmentProgress: 0,
+            troops: sendTroops,
+            cargo: {},
+            morale: n.morale,
+            supplyStatus: n.supplyStatus,
+            mission: 'attack',
+          });
+          break;
+        }
+      }
+    }
+
+    // 4. Advance AI tier automatically when ready
+    const req = TIER_REQUIREMENTS[f.tier];
+    if (req.next && myNodes.length >= req.minNodes && canAfford(f.resources, req.cost)) {
+      spendResources(f.resources, req.cost);
+      f.tier = req.next;
+    }
+  }
+}
+
+function spawnRandomDisaster(state: GameState): void {
+  const allNodes = Object.values(state.nodes);
+  const occupiedIds = new Set(state.activeDisasters.map((d) => d.nodeId));
+  const seaEdgeNodeIds = new Set<string>();
+  for (const e of state.edges) {
+    if (e.type === 'laut') {
+      seaEdgeNodeIds.add(e.from);
+      seaEdgeNodeIds.add(e.to);
+    }
+  }
+
+  const types: DisasterType[] = [
+    'gunung_meletus',
+    'gempa_bumi',
+    'tsunami',
+    'badai_laut',
+    'kemarau_panjang',
+  ];
+  const chosenType = types[Math.floor(Math.random() * types.length)];
+
+  const ringOfFireRegions = new Set([
+    'Sumatra',
+    'Jawa',
+    'Bali & Nusa Tenggara',
+    'Sulawesi',
+    'Maluku & Papua',
+  ]);
+
+  let candidates = allNodes.filter((n) => !occupiedIds.has(n.id));
+  if (chosenType === 'gunung_meletus') {
+    const ring = candidates.filter((n) => ringOfFireRegions.has(n.region));
+    if (ring.length > 0) candidates = ring;
+  } else if (chosenType === 'tsunami') {
+    const coastal = candidates.filter(
+      (n) => n.type === 'pelabuhan' || n.type === 'garam' || seaEdgeNodeIds.has(n.id),
+    );
+    if (coastal.length > 0) candidates = coastal;
+  } else if (chosenType === 'badai_laut') {
+    const seaNodes = candidates.filter((n) => seaEdgeNodeIds.has(n.id));
+    if (seaNodes.length > 0) candidates = seaNodes;
+  } else if (chosenType === 'kemarau_panjang') {
+    const cropNodes = candidates.filter((n) => n.type === 'lumbung' || n.isCapital);
+    if (cropNodes.length > 0) candidates = cropNodes;
+  }
+
+  if (candidates.length === 0) return;
+  const target = candidates[Math.floor(Math.random() * candidates.length)];
+  const severity: 1 | 2 | 3 = Math.random() < 0.2 ? 3 : Math.random() < 0.55 ? 2 : 1;
+
+  let name = '';
+  let hours = 18;
+  let summary = '';
+
+  if (chosenType === 'gunung_meletus') {
+    name = `Erupsi Gunung Berapi ${target.name.split(' (')[0]}`;
+    hours = Math.round(18 + Math.random() * 12);
+    summary =
+      'Abu vulkanik menurukan produksi Beras (-55%) & moral, namun endapan vulkanik memberi +40 Besi/Belerang setelah usai.';
+    applyAttrition(target.garrison, severity === 3 ? 0.15 : 0.1);
+    target.morale = Math.max(25, target.morale - 18);
+  } else if (chosenType === 'gempa_bumi') {
+    name = `Gempa Tektonik ${target.name.split(' (')[0]}`;
+    hours = Math.round(12 + Math.random() * 12);
+    summary =
+      'Guncangan merusak logistik (-40% produksi), menaikkan risiko gejolak, dan berisiko meretakkan Benteng.';
+    target.morale = Math.max(25, target.morale - 15);
+    target.rebellionRisk = Math.min(100, target.rebellionRisk + 15);
+    if (target.buildings.benteng > 0 && Math.random() < 0.45) {
+      target.buildings.benteng -= 1;
+    }
+  } else if (chosenType === 'tsunami') {
+    name = `Gelombang Pasang & Tsunami ${target.name.split(' (')[0]}`;
+    hours = Math.round(12 + Math.random() * 6);
+    summary =
+      'Menghantam pesisir (-40% produksi), merusak 20–25% Armada di pelabuhan, & memperlambat jalur laut 50%.';
+    target.garrison.armada = Math.max(0, Math.floor(target.garrison.armada * (severity === 3 ? 0.75 : 0.8)));
+    target.morale = Math.max(25, target.morale - 14);
+  } else if (chosenType === 'badai_laut') {
+    name = `Badai Siklon Perairan ${target.name.split(' (')[0]}`;
+    hours = Math.round(10 + Math.random() * 10);
+    summary = 'Ombak tinggi menghambat jalur laut terkait (-50% kecepatan pelayaran) & dagang (-25%).';
+  } else {
+    name = `Kemarau Panjang ${target.name.split(' (')[0]}`;
+    hours = Math.round(24 + Math.random() * 12);
+    summary = 'Kekeringan memangkas panen Beras (-55%) dan mengancam jalur supply wilayah.';
+  }
+
+  const disaster: ActiveDisaster = {
+    id: nextId('disaster'),
+    type: chosenType,
+    name,
+    nodeId: target.id,
+    region: target.region,
+    hoursLeft: hours,
+    totalHours: hours,
+    severity,
+    summary,
+    reliefApplied: false,
+  };
+  state.activeDisasters.push(disaster);
+
+  const ownerName = target.ownerFactionId ? FACTIONS_BY_ID[target.ownerFactionId]?.name : 'Wilayah Netral';
+  addPrasasti(state, 'bencana', `${name} melanda ${target.name} (${ownerName}) selama ~${hours} jam.`);
+  addNotification(
+    state,
+    `BENCANA: ${name} melanda ${target.name}!${target.ownerFactionId === state.playerFactionId ? ' Segera kirim bantuan darurat!' : ''}`,
+    'danger',
+  );
+}
+
+export function tickWorld(rawState: GameState, deltaGameMinutes: number): GameState {
+  if (deltaGameMinutes <= 0 || rawState.winnerFactionId) return rawState;
+
+  // Shallow clone top-level collections for React immutability
+  const state: GameState = {
+    ...rawState,
+    nodes: { ...rawState.nodes },
+    factions: { ...rawState.factions },
+    movingForces: rawState.movingForces.map((m) => ({
+      ...m,
+      troops: { ...m.troops },
+      cargo: { ...m.cargo },
+    })),
+    wars: rawState.wars.map((w) => ({ ...w })),
+    vassals: { ...rawState.vassals },
+    proposals: rawState.proposals.map((p) => ({ ...p })),
+    relations: { ...rawState.relations },
+    activeDisasters: rawState.activeDisasters.map((d) => ({ ...d })),
+  };
+
+  for (const id of Object.keys(state.nodes)) {
+    state.nodes[id] = {
+      ...state.nodes[id],
+      garrison: { ...state.nodes[id].garrison },
+      buildings: { ...state.nodes[id].buildings },
+    };
+  }
+  for (const id of Object.keys(state.factions)) {
+    state.factions[id] = {
+      ...state.factions[id],
+      resources: { ...state.factions[id].resources },
+      ratesPerHour: { ...state.factions[id].ratesPerHour },
+    };
+  }
+
+  const prevDay = state.day;
+  const deltaHours = deltaGameMinutes / 60;
+  state.totalGameMinutes += deltaGameMinutes;
+
+  const totalHours = Math.floor(state.totalGameMinutes / 60);
+  state.day = Math.floor(totalHours / 24) + 1;
+  state.hour = totalHours % 24;
+  state.minute = Math.floor(state.totalGameMinutes) % 60;
+  state.isSiegeWindow = state.hour >= 19 && state.hour < 22;
+
+  // Check day transition & Angin Muson flip (every 7 days)
+  if (state.day > prevDay) {
+    const dayDiff = state.day - prevDay;
+    state.musonDaysLeft -= dayDiff;
+    if (state.musonDaysLeft <= 0) {
+      state.muson = state.muson === 'barat' ? 'timur' : 'barat';
+      state.musonDaysLeft = 7;
+      addPrasasti(
+        state,
+        'diplomasi',
+        `Angin Muson berganti menjadi Muson ${state.muson === 'barat' ? 'Barat (armada ke timur lebih cepat)' : 'Timur (armada ke barat lebih cepat)'}!`,
+      );
+      addNotification(
+        state,
+        `Angin Muson berbalik ke Muson ${state.muson === 'barat' ? 'Barat' : 'Timur'}!`,
+        'info',
+      );
+    }
+  }
+
+  // Update rates & supply periodically
+  recomputeSupplyAndRates(state);
+
+  // Apply resource production & consumption
+  for (const faction of Object.values(state.factions)) {
+    const r = faction.ratesPerHour;
+    faction.resources.beras = Math.max(0, faction.resources.beras + r.beras * deltaHours);
+    faction.resources.kayu = Math.max(0, faction.resources.kayu + r.kayu * deltaHours);
+    faction.resources.besi = Math.max(0, faction.resources.besi + r.besi * deltaHours);
+    faction.resources.garam = Math.max(0, faction.resources.garam + r.garam * deltaHours);
+    faction.resources.rempah = Math.max(0, faction.resources.rempah + r.rempah * deltaHours);
+    faction.resources.emas = Math.max(0, faction.resources.emas + r.emas * deltaHours);
+
+    if (faction.candiAgungActive) {
+      faction.candiAgungProgress = Math.min(100, faction.candiAgungProgress + deltaHours * 1.4);
+      if (faction.candiAgungProgress >= 100 && !state.winnerFactionId) {
+        state.winnerFactionId = faction.id;
+        addPrasasti(
+          state,
+          'keajaiban',
+          `${FACTIONS_BY_ID[faction.id].name} menuntaskan Candi Agung dan dinobatkan sebagai Hegemoni Nusantara Season 1!`,
+        );
+      }
+    }
+  }
+
+  // Node consolidation, supply attrition & rebellion check
+  for (const node of Object.values(state.nodes)) {
+    if (!node.ownerFactionId) continue;
+    const owner = state.factions[node.ownerFactionId];
+
+    if (node.consolidationHoursLeft > 0) {
+      node.consolidationHoursLeft = Math.max(0, node.consolidationHoursLeft - deltaHours);
+    }
+
+    if (node.supplyStatus === 'terputus') {
+      node.morale = Math.max(15, node.morale - 3.2 * deltaHours);
+      if (node.morale < 45 && totalTroops(node.garrison) > 25) {
+        applyAttrition(node.garrison, Math.min(0.2, 0.04 * deltaHours));
+      }
+    } else if (owner.resources.beras <= 0) {
+      node.morale = Math.max(10, node.morale - 4 * deltaHours);
+      applyAttrition(node.garrison, Math.min(0.25, 0.05 * deltaHours));
+    } else {
+      node.morale = Math.min(100, node.morale + 1.2 * deltaHours);
+    }
+  }
+
+  // Move armies & convoys
+  const completedIds = new Set<string>();
+  for (const force of state.movingForces) {
+    if (force.currentSegmentIndex >= force.path.length - 1) {
+      completedIds.add(force.id);
+      continue;
+    }
+
+    const currId = force.path[force.currentSegmentIndex];
+    const nextIdNode = force.path[force.currentSegmentIndex + 1];
+    const edge = state.edges.find(
+      (e) => (e.from === currId && e.to === nextIdNode) || (e.to === currId && e.from === nextIdNode),
+    );
+    if (!edge) {
+      completedIds.add(force.id);
+      continue;
+    }
+
+    const pxPerHour = getEdgeSpeedFactor(state, edge, force.factionId, currId);
+    const segAdvance = (pxPerHour * deltaHours) / Math.max(20, edge.distance);
+    force.segmentProgress += segAdvance;
+
+    if (force.supplyStatus === 'terputus') {
+      force.morale = Math.max(25, force.morale - 3 * deltaHours);
+    }
+
+    while (force.segmentProgress >= 1 && force.currentSegmentIndex < force.path.length - 1) {
+      force.segmentProgress -= 1;
+      force.currentSegmentIndex += 1;
+    }
+
+    if (force.currentSegmentIndex >= force.path.length - 1) {
+      completedIds.add(force.id);
+    }
+  }
+
+  const remainingForces: MovingForce[] = [];
+  for (const force of state.movingForces) {
+    if (completedIds.has(force.id)) {
+      resolveArrival(state, force);
+    } else {
+      remainingForces.push(force);
+    }
+  }
+  state.movingForces = remainingForces;
+
+  // Ultimatums & wars
+  for (const war of state.wars) {
+    if (war.status === 'ultimatum') {
+      war.ultimatumHoursLeft = Math.max(0, war.ultimatumHoursLeft - deltaHours);
+      if (war.ultimatumHoursLeft <= 0) {
+        war.status = 'aktif';
+        setRelation(state, war.attackerId, war.defenderId, 'perang');
+        const att = FACTIONS_BY_ID[war.attackerId];
+        const def = FACTIONS_BY_ID[war.defenderId];
+        addPrasasti(
+          state,
+          'perang',
+          `Ultimatum berakhir! Perang resmi pecah antara ${att.name} dan ${def.name}.`,
+        );
+        if (war.attackerId === state.playerFactionId || war.defenderId === state.playerFactionId) {
+          addNotification(state, `PERANG RESMI: ${att.name} vs ${def.name}!`, 'danger');
+        }
+      }
+    }
+  }
+
+  // Proposals voting countdown
+  for (const prop of state.proposals) {
+    if (prop.status !== 'voting') continue;
+    prop.hoursLeft = Math.max(0, prop.hoursLeft - deltaHours);
+    if (prop.hoursLeft <= 0) {
+      resolveProposal(state, prop);
+    }
+  }
+
+  // Lightweight AI step
+  runAiStep(state, deltaHours);
+
+  // RNG Disasters tick & spawn
+  const remainingDisasters: ActiveDisaster[] = [];
+  for (const d of state.activeDisasters) {
+    d.hoursLeft = Math.max(0, d.hoursLeft - deltaHours);
+    if (d.hoursLeft <= 0) {
+      const node = state.nodes[d.nodeId];
+      if (d.type === 'gunung_meletus' && node?.ownerFactionId && state.factions[node.ownerFactionId]) {
+        state.factions[node.ownerFactionId].resources.besi += 40;
+        if (node.ownerFactionId === state.playerFactionId) {
+          addNotification(
+            state,
+            `Erupsi di ${node.name} mereda! Endapan vulkanik menghasilkan +40 Besi/Belerang.`,
+            'success',
+          );
+        }
+      }
+    } else {
+      remainingDisasters.push(d);
+    }
+  }
+  state.activeDisasters = remainingDisasters;
+
+  state.nextDisasterCooldownHours -= deltaHours;
+  if (state.nextDisasterCooldownHours <= 0) {
+    if (state.activeDisasters.length < 3) {
+      spawnRandomDisaster(state);
+    }
+    state.nextDisasterCooldownHours = 18 + Math.random() * 20;
+  }
+
+  recomputeSupplyAndRates(state);
+  return state;
+}
+
+// =========================================================================
+// PLAYER ACTIONS
+// =========================================================================
+
+export function upgradeNodeBuilding(
+  rawState: GameState,
+  nodeId: string,
+  building: BuildingType,
+): { state: GameState; error?: string } {
+  const node = rawState.nodes[nodeId];
+  if (!node || node.ownerFactionId !== rawState.playerFactionId) {
+    return { state: rawState, error: 'Wilayah ini bukan milikmu.' };
+  }
+  if (node.buildings[building] >= 5) {
+    return { state: rawState, error: 'Level bangunan sudah maksimal (Lv. 5).' };
+  }
+
+  const baseCost = BUILDING_COSTS[building];
+  const levelMult = 1 + node.buildings[building] * 0.45;
+  const def = FACTIONS_BY_ID[rawState.playerFactionId];
+  const cost: Partial<ResourcePool> = {};
+  for (const [k, v] of Object.entries(baseCost)) {
+    if (!v) continue;
+    let val = Math.round(v * levelMult);
+    if (building === 'pelabuhan' && k === 'kayu') {
+      val = Math.round(val * def.modifiers.shipCostMult);
+    }
+    cost[k as keyof ResourcePool] = val;
+  }
+
+  const faction = rawState.factions[rawState.playerFactionId];
+  if (!canAfford(faction.resources, cost)) {
+    return { state: rawState, error: 'Sumber daya belum mencukupi.' };
+  }
+
+  const state = {
+    ...rawState,
+    nodes: {
+      ...rawState.nodes,
+      [nodeId]: {
+        ...node,
+        buildings: { ...node.buildings, [building]: node.buildings[building] + 1 },
+      },
+    },
+    factions: {
+      ...rawState.factions,
+      [rawState.playerFactionId]: {
+        ...faction,
+        resources: { ...faction.resources },
+        contributionPoints: faction.contributionPoints + 15,
+      },
+    },
+  };
+  spendResources(state.factions[rawState.playerFactionId].resources, cost);
+  recomputeSupplyAndRates(state);
+  addNotification(state, `${building.toUpperCase()} di ${node.name} naik ke Lv. ${node.buildings[building] + 1}!`, 'success');
+  return { state };
+}
+
+export function recruitTroops(
+  rawState: GameState,
+  nodeId: string,
+  unitType: UnitType,
+  amount: number,
+): { state: GameState; error?: string } {
+  const node = rawState.nodes[nodeId];
+  if (!node || node.ownerFactionId !== rawState.playerFactionId) {
+    return { state: rawState, error: 'Wilayah ini bukan milikmu.' };
+  }
+
+  const def = FACTIONS_BY_ID[rawState.playerFactionId];
+  const unitCost = UNIT_COSTS[unitType];
+  const totalCost: Partial<ResourcePool> = {};
+  for (const [k, v] of Object.entries(unitCost)) {
+    if (!v) continue;
+    let c = v * amount;
+    if (unitType === 'armada' && k === 'kayu') {
+      c = Math.round(c * def.modifiers.shipCostMult);
+    }
+    totalCost[k as keyof ResourcePool] = c;
+  }
+
+  const faction = rawState.factions[rawState.playerFactionId];
+  if (!canAfford(faction.resources, totalCost)) {
+    return { state: rawState, error: 'Resource tidak cukup untuk melatih pasukan ini.' };
+  }
+
+  const state = {
+    ...rawState,
+    nodes: {
+      ...rawState.nodes,
+      [nodeId]: {
+        ...node,
+        garrison: {
+          ...node.garrison,
+          [unitType]: node.garrison[unitType] + amount,
+        },
+      },
+    },
+    factions: {
+      ...rawState.factions,
+      [rawState.playerFactionId]: {
+        ...faction,
+        resources: { ...faction.resources },
+        contributionPoints: faction.contributionPoints + amount,
+      },
+    },
+  };
+  spendResources(state.factions[rawState.playerFactionId].resources, totalCost);
+  recomputeSupplyAndRates(state);
+  addNotification(state, `+${amount} ${unitType} direkrut di ${node.name}.`, 'success');
+  return { state };
+}
+
+export function dispatchArmy(
+  rawState: GameState,
+  fromNodeId: string,
+  toNodeId: string,
+  ratio = 0.65,
+): { state: GameState; error?: string } {
+  if (fromNodeId === toNodeId) return { state: rawState, error: 'Tujuan harus berbeda.' };
+  const fromNode = rawState.nodes[fromNodeId];
+  const toNode = rawState.nodes[toNodeId];
+  if (!fromNode || !toNode || fromNode.ownerFactionId !== rawState.playerFactionId) {
+    return { state: rawState, error: 'Pilih wilayah milikmu sebagai titik berangkat.' };
+  }
+
+  // Check if target is a peaceful faction (require Declare War first)
+  if (
+    toNode.ownerFactionId &&
+    toNode.ownerFactionId !== rawState.playerFactionId &&
+    getRelation(rawState, rawState.playerFactionId, toNode.ownerFactionId) !== 'perang'
+  ) {
+    const enemyName = FACTIONS_BY_ID[toNode.ownerFactionId]?.name ?? toNode.ownerFactionId;
+    return {
+      state: rawState,
+      error: `Belum dalam status Perang dengan ${enemyName}! Ajukan & sahkan Declare War di Balai Musyawarah dulu.`,
+    };
+  }
+
+  const route = findShortestPath(rawState, fromNodeId, toNodeId);
+  if (!route) return { state: rawState, error: 'Tidak ada jalur ke wilayah tujuan.' };
+
+  const send: ArmyComposition = {
+    infanteri: Math.floor(fromNode.garrison.infanteri * ratio),
+    pemanah: Math.floor(fromNode.garrison.pemanah * ratio),
+    kavaleri: Math.floor(fromNode.garrison.kavaleri * ratio),
+    meriam: Math.floor(fromNode.garrison.meriam * ratio),
+    armada: Math.floor(fromNode.garrison.armada * ratio),
+  };
+
+  if (totalTroops(send) < 10) {
+    return { state: rawState, error: 'Garnisun terlalu sedikit untuk diberangkatkan.' };
+  }
+
+  const isFriendly = toNode.ownerFactionId === rawState.playerFactionId;
+  const state = {
+    ...rawState,
+    nodes: {
+      ...rawState.nodes,
+      [fromNodeId]: {
+        ...fromNode,
+        garrison: {
+          infanteri: fromNode.garrison.infanteri - send.infanteri,
+          pemanah: fromNode.garrison.pemanah - send.pemanah,
+          kavaleri: fromNode.garrison.kavaleri - send.kavaleri,
+          meriam: fromNode.garrison.meriam - send.meriam,
+          armada: fromNode.garrison.armada - send.armada,
+        },
+      },
+    },
+    movingForces: [
+      ...rawState.movingForces,
+      {
+        id: nextId('army'),
+        kind: 'army' as const,
+        factionId: rawState.playerFactionId,
+        commanderId: FACTIONS_BY_ID[rawState.playerFactionId].commander.id,
+        fromNodeId,
+        toNodeId,
+        path: route.path,
+        currentSegmentIndex: 0,
+        segmentProgress: 0,
+        troops: send,
+        cargo: {},
+        morale: fromNode.morale,
+        supplyStatus: fromNode.supplyStatus,
+        mission: (isFriendly ? 'reinforce' : 'attack') as 'reinforce' | 'attack',
+      },
+    ],
+  };
+
+  recomputeSupplyAndRates(state);
+  addNotification(
+    state,
+    `${totalTroops(send)} pasukan berangkat dari ${fromNode.name} menuju ${toNode.name}.`,
+    'info',
+  );
+  return { state };
+}
+
+export function sendSupplyConvoy(
+  rawState: GameState,
+  fromNodeId: string,
+  toNodeId: string,
+): { state: GameState; error?: string } {
+  if (fromNodeId === toNodeId) return { state: rawState, error: 'Pilih wilayah tujuan berbeda.' };
+  const fromNode = rawState.nodes[fromNodeId];
+  const toNode = rawState.nodes[toNodeId];
+  if (!fromNode || !toNode || toNode.ownerFactionId !== rawState.playerFactionId) {
+    return { state: rawState, error: 'Konvoi hanya bisa dikirim ke wilayah milikmu.' };
+  }
+
+  const faction = rawState.factions[rawState.playerFactionId];
+  const cost = { beras: 80, garam: 20 };
+  if (!canAfford(faction.resources, cost)) {
+    return { state: rawState, error: 'Butuh 80 Beras & 20 Garam untuk mengirim konvoi.' };
+  }
+
+  const route = findShortestPath(rawState, fromNodeId, toNodeId);
+  if (!route) return { state: rawState, error: 'Tidak ada rute jalur konvoi.' };
+
+  const state = {
+    ...rawState,
+    factions: {
+      ...rawState.factions,
+      [rawState.playerFactionId]: {
+        ...faction,
+        resources: { ...faction.resources },
+        contributionPoints: faction.contributionPoints + 25,
+      },
+    },
+    movingForces: [
+      ...rawState.movingForces,
+      {
+        id: nextId('convoy'),
+        kind: 'convoy' as const,
+        factionId: rawState.playerFactionId,
+        commanderId: null,
+        fromNodeId,
+        toNodeId,
+        path: route.path,
+        currentSegmentIndex: 0,
+        segmentProgress: 0,
+        troops: { infanteri: 12, pemanah: 6, kavaleri: 0, meriam: 0, armada: 4 },
+        cargo: { beras: 80, garam: 20 },
+        morale: 95,
+        supplyStatus: fromNode.supplyStatus,
+        mission: 'convoy' as const,
+      },
+    ],
+  };
+  spendResources(state.factions[rawState.playerFactionId].resources, cost);
+  addNotification(state, `Konvoi logistik dikirim menuju ${toNode.name} (+25 poin kontribusi).`, 'success');
+  return { state };
+}
+
+export function stabilizeNode(
+  rawState: GameState,
+  nodeId: string,
+): { state: GameState; error?: string } {
+  const node = rawState.nodes[nodeId];
+  if (!node || node.ownerFactionId !== rawState.playerFactionId) {
+    return { state: rawState, error: 'Bukan wilayah milikmu.' };
+  }
+  const faction = rawState.factions[rawState.playerFactionId];
+  const cost = { beras: 100, emas: 45 };
+  if (!canAfford(faction.resources, cost)) {
+    return { state: rawState, error: 'Butuh 100 Beras & 45 Emas untuk stabilisasi konsolidasi.' };
+  }
+
+  const state = {
+    ...rawState,
+    nodes: {
+      ...rawState.nodes,
+      [nodeId]: {
+        ...node,
+        consolidationHoursLeft: Math.max(0, node.consolidationHoursLeft - 24),
+        rebellionRisk: Math.max(0, node.rebellionRisk - 25),
+        morale: Math.min(100, node.morale + 15),
+      },
+    },
+    factions: {
+      ...rawState.factions,
+      [rawState.playerFactionId]: {
+        ...faction,
+        resources: { ...faction.resources },
+        contributionPoints: faction.contributionPoints + 20,
+      },
+    },
+  };
+  spendResources(state.factions[rawState.playerFactionId].resources, cost);
+  addNotification(state, `Konsolidasi di ${node.name} dipercepat (-24 jam & moral pulih)!`, 'success');
+  return { state };
+}
+
+export function upgradeFactionTier(rawState: GameState): { state: GameState; error?: string } {
+  const f = rawState.factions[rawState.playerFactionId];
+  const req = TIER_REQUIREMENTS[f.tier];
+  if (!req.next) return { state: rawState, error: 'Sudah mencapai tier tertinggi Kerajaan.' };
+
+  const owned = getFactionNodes(rawState, f.id);
+  if (owned.length < req.minNodes) {
+    return {
+      state: rawState,
+      error: `Butuh minimal ${req.minNodes} wilayah untuk naik ke ${TIER_REQUIREMENTS[req.next].label}.`,
+    };
+  }
+  if (!canAfford(f.resources, req.cost)) {
+    return { state: rawState, error: 'Resource belum memenuhi syarat naik tier.' };
+  }
+
+  const nextTier = req.next;
+  const state = {
+    ...rawState,
+    factions: {
+      ...rawState.factions,
+      [f.id]: {
+        ...f,
+        tier: nextTier,
+        resources: { ...f.resources },
+        contributionPoints: f.contributionPoints + 60,
+      },
+    },
+    prasasti: [...rawState.prasasti],
+    notifications: [...rawState.notifications],
+  };
+  spendResources(state.factions[f.id].resources, req.cost);
+  addPrasasti(
+    state,
+    'politik',
+    `${FACTIONS_BY_ID[f.id].name} resmi naik tingkat menjadi ${TIER_REQUIREMENTS[nextTier].label}!`,
+  );
+  addNotification(state, `Naik Tier! Kini berstatus ${TIER_REQUIREMENTS[nextTier].label}.`, 'success');
+  return { state };
+}
+
+export function submitProposal(
+  rawState: GameState,
+  payload: {
+    type: ProposalType;
+    targetFactionId?: string;
+    casusBelli?: CasusBelli;
+    taxValue?: number;
+  },
+): { state: GameState; error?: string } {
+  const f = rawState.factions[rawState.playerFactionId];
+  const def = FACTIONS_BY_ID[f.id];
+
+  let title = '';
+  let description = '';
+
+  if (payload.type === 'declare_war') {
+    if (!payload.targetFactionId) return { state: rawState, error: 'Pilih fraksi sasaran.' };
+    const targetDef = FACTIONS_BY_ID[payload.targetFactionId];
+    title = `Declare War: ${targetDef.name}`;
+    description = `Pengesahan perang resmi dengan alasan ${CASUS_BELLI_LABELS[payload.casusBelli ?? 'ekspansi_mandala']}. Setelah lolos voting, lawan mendapat Ultimatum 3 jam.`;
+  } else if (payload.type === 'gencatan_senjata') {
+    if (!payload.targetFactionId) return { state: rawState, error: 'Pilih fraksi.' };
+    const targetDef = FACTIONS_BY_ID[payload.targetFactionId];
+    title = `Gencatan Senjata: ${targetDef.name}`;
+    description = `Mengakhiri perang secara resmi dan mencatat kesepakatan damai di Prasasti.`;
+  } else if (payload.type === 'pajak') {
+    title = `Penyesuaian Pajak Wilayah (${payload.taxValue ?? 5}%)`;
+    description = `Menetapkan tarif pajak wilayah antara 0% sampai 10% untuk kas bersama.`;
+  } else if (payload.type === 'proyek_benteng') {
+    title = 'Proyek Bersama: Perkuat Jalur Supply';
+    description = 'Menstabilkan moral garnisun dan menjaga kesiapan logistik seluruh wilayah.';
+  } else if (payload.type === 'candi_agung') {
+    if (f.tier !== 'kerajaan') {
+      return { state: rawState, error: 'Harus mencapai tier Kerajaan / Kesultanan dulu!' };
+    }
+    title = 'Mulai Proyek Endgame: Candi Agung';
+    description = 'Membangun monumen Hegemoni Nusantara. Jika selesai, fraksimu memenangkan season!';
+  }
+
+  const prop: Proposal = {
+    id: nextId('prop'),
+    factionId: f.id,
+    proposerName: f.council.adipati,
+    type: payload.type,
+    title,
+    description,
+    targetFactionId: payload.targetFactionId,
+    casusBelli: payload.casusBelli,
+    taxValue: payload.taxValue,
+    votesFor: 6,
+    votesAgainst: 2,
+    playerVoted: 'for',
+    hoursLeft: 2,
+    status: 'voting',
+  };
+
+  const state: GameState = {
+    ...rawState,
+    proposals: [prop, ...rawState.proposals],
+  };
+  addNotification(state, `Proposal diajukan ke Balai Musyawarah ${def.name} (voting 2 jam).`, 'info');
+  return { state };
+}
+
+export function castVote(
+  rawState: GameState,
+  proposalId: string,
+  choice: 'for' | 'against',
+): GameState {
+  const state: GameState = {
+    ...rawState,
+    proposals: rawState.proposals.map((p) => ({ ...p })),
+    wars: rawState.wars.map((w) => ({ ...w })),
+    factions: { ...rawState.factions },
+    nodes: { ...rawState.nodes },
+    relations: { ...rawState.relations },
+    prasasti: [...rawState.prasasti],
+    notifications: [...rawState.notifications],
+  };
+
+  const prop = state.proposals.find((p) => p.id === proposalId);
+  if (!prop || prop.status !== 'voting' || prop.playerVoted !== null) return rawState;
+
+  prop.playerVoted = choice;
+  if (choice === 'for') prop.votesFor += 5;
+  else prop.votesAgainst += 5;
+
+  // Instant finalize in solo playtest so players see immediate feedback
+  resolveProposal(state, prop);
+  return state;
+}
+
+export function respondUltimatum(
+  rawState: GameState,
+  warId: string,
+  payTribute: boolean,
+): GameState {
+  const war = rawState.wars.find((w) => w.id === warId);
+  if (!war) return rawState;
+
+  const state = tickWorld(rawState, 0.001);
+  if (payTribute) {
+    const defFaction = state.factions[war.defenderId];
+    const attFaction = state.factions[war.attackerId];
+    const tribute = { beras: 120, rempah: 40, emas: 80 };
+    spendResources(defFaction.resources, tribute);
+    addResources(attFaction.resources, tribute);
+    state.wars = state.wars.filter((w) => w.id !== warId);
+    setRelation(state, war.attackerId, war.defenderId, 'nap');
+    addPrasasti(
+      state,
+      'diplomasi',
+      `${FACTIONS_BY_ID[war.defenderId].name} membayar upeti damai kepada ${FACTIONS_BY_ID[war.attackerId].name} selama Ultimatum.`,
+    );
+  } else {
+    const w = state.wars.find((x) => x.id === warId);
+    if (w) {
+      w.status = 'aktif';
+      w.ultimatumHoursLeft = 0;
+      setRelation(state, w.attackerId, w.defenderId, 'perang');
+      addPrasasti(
+        state,
+        'perang',
+        `${FACTIONS_BY_ID[w.defenderId].name} menolak ultimatum! Perang resmi dimulai melawan ${FACTIONS_BY_ID[w.attackerId].name}.`,
+      );
+    }
+  }
+  return state;
+}
+
+export function chooseMandalaOutcome(
+  rawState: GameState,
+  mode: 'vassal' | 'annex',
+): GameState {
+  const choice = rawState.pendingMandalaChoice;
+  if (!choice) return rawState;
+
+  const state = {
+    ...rawState,
+    nodes: { ...rawState.nodes },
+    vassals: { ...rawState.vassals },
+    relations: { ...rawState.relations },
+    wars: rawState.wars.filter(
+      (w) =>
+        !(
+          (w.attackerId === choice.victorFactionId && w.defenderId === choice.defeatedFactionId) ||
+          (w.defenderId === choice.victorFactionId && w.attackerId === choice.defeatedFactionId)
+        ),
+    ),
+    pendingMandalaChoice: null,
+    prasasti: [...rawState.prasasti],
+    notifications: [...rawState.notifications],
+  };
+
+  const capNode = { ...state.nodes[choice.capturedNodeId] };
+  const defeatedDef = FACTIONS_BY_ID[choice.defeatedFactionId];
+  const victorDef = FACTIONS_BY_ID[choice.victorFactionId];
+
+  if (mode === 'vassal') {
+    // Return capital to defeated faction as Mandala vassal paying upeti
+    capNode.ownerFactionId = choice.defeatedFactionId;
+    capNode.consolidationHoursLeft = 24;
+    capNode.garrison = { infanteri: 60, pemanah: 25, kavaleri: 10, meriam: 0, armada: 10 };
+    state.nodes[capNode.id] = capNode;
+
+    state.vassals[choice.defeatedFactionId] = {
+      vassalFactionId: choice.defeatedFactionId,
+      overlordFactionId: choice.victorFactionId,
+      upetiRate: 0.15,
+      startedDay: state.day,
+    };
+    setRelation(state, choice.victorFactionId, choice.defeatedFactionId, 'damai');
+    addPrasasti(
+      state,
+      'vassal',
+      `${defeatedDef.name} masuk ke lingkaran Mandala ${victorDef.name} sebagai Vassal! Membayar upeti berkala dan membuka jalur supply.`,
+    );
+    addNotification(
+      state,
+      `${defeatedDef.name} resmi menjadi Vassal Mandala! Jalur supply kini terhubung & upeti mengalir.`,
+      'success',
+    );
+  } else {
+    addPrasasti(
+      state,
+      'perang',
+      `${victorDef.name} mengambil alih penuh ibukota ${capNode.name} milik ${defeatedDef.name}.`,
+    );
+    addNotification(state, `${capNode.name} dikuasai langsung (Konsolidasi 72 jam aktif).`, 'warn');
+  }
+
+  recomputeSupplyAndRates(state);
+  return state;
+}
+
+export function advanceToNextSiegeWindow(rawState: GameState): GameState {
+  let minutesToAdvance = 0;
+  const currentTotalMinOfDay = rawState.hour * 60 + rawState.minute;
+  const siegeStart = 19 * 60;
+  if (currentTotalMinOfDay < siegeStart) {
+    minutesToAdvance = siegeStart - currentTotalMinOfDay;
+  } else {
+    minutesToAdvance = 24 * 60 - currentTotalMinOfDay + siegeStart;
+  }
+  return tickWorld(rawState, Math.max(15, minutesToAdvance));
+}
+
+export function sendDisasterRelief(
+  rawState: GameState,
+  nodeId: string,
+): { state: GameState; error?: string } {
+  const node = rawState.nodes[nodeId];
+  if (!node || node.ownerFactionId !== rawState.playerFactionId) {
+    return { state: rawState, error: 'Bantuan darurat hanya untuk wilayah milikmu.' };
+  }
+  const idx = rawState.activeDisasters.findIndex((d) => d.nodeId === nodeId);
+  if (idx === -1) {
+    return { state: rawState, error: 'Tidak ada bencana aktif di wilayah ini.' };
+  }
+  const disaster = rawState.activeDisasters[idx];
+  if (disaster.reliefApplied) {
+    return { state: rawState, error: 'Bantuan darurat sudah dikirim ke wilayah ini.' };
+  }
+
+  const faction = rawState.factions[rawState.playerFactionId];
+  const cost = { beras: 60, kayu: 40 };
+  if (!canAfford(faction.resources, cost)) {
+    return { state: rawState, error: 'Butuh 60 Beras & 40 Kayu Jati untuk bantuan darurat.' };
+  }
+
+  const updatedDisasters = rawState.activeDisasters.map((d, i) =>
+    i === idx ? { ...d, hoursLeft: Math.max(1, d.hoursLeft * 0.5), reliefApplied: true } : d,
+  );
+
+  const state: GameState = {
+    ...rawState,
+    activeDisasters: updatedDisasters,
+    nodes: {
+      ...rawState.nodes,
+      [nodeId]: {
+        ...node,
+        morale: Math.min(100, node.morale + 15),
+        rebellionRisk: Math.max(0, node.rebellionRisk - 15),
+      },
+    },
+    factions: {
+      ...rawState.factions,
+      [rawState.playerFactionId]: {
+        ...faction,
+        resources: { ...faction.resources },
+        contributionPoints: faction.contributionPoints + 30,
+      },
+    },
+  };
+  spendResources(state.factions[rawState.playerFactionId].resources, cost);
+  recomputeSupplyAndRates(state);
+  addNotification(
+    state,
+    `Bantuan darurat tiba di ${node.name}! Durasi bencana dipangkas 50% (+30 poin kontribusi).`,
+    'success',
+  );
+  return { state };
+}

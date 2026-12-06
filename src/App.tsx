@@ -1,0 +1,317 @@
+import { useEffect, useRef, useState } from 'react';
+import { Crown, Handshake, Shield } from 'lucide-react';
+import { DiplomacyPrasastiModal } from './components/DiplomacyPrasastiModal';
+import { FactionSelectScreen } from './components/FactionSelectScreen';
+import { MusyawarahModal } from './components/MusyawarahModal';
+import { NodeInspector } from './components/NodeInspector';
+import { TopHud } from './components/TopHud';
+import { WorldMapCanvas } from './components/WorldMapCanvas';
+import {
+  advanceToNextSiegeWindow,
+  castVote,
+  chooseMandalaOutcome,
+  createInitialState,
+  dispatchArmy,
+  findShortestPath,
+  getFactionNodes,
+  recruitTroops,
+  respondUltimatum,
+  sendDisasterRelief,
+  sendSupplyConvoy,
+  stabilizeNode,
+  submitProposal,
+  tickWorld,
+  totalTroops,
+  upgradeFactionTier,
+  upgradeNodeBuilding,
+} from './game/engine';
+import { FACTIONS_BY_ID } from './game/factions';
+import { GameState } from './game/types';
+
+export function App() {
+  const [gameState, setGameState] = useState<GameState | null>(null);
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [dispatchMode, setDispatchMode] = useState<'none' | 'army' | 'convoy'>('none');
+  const [showSupplyOverlay, setShowSupplyOverlay] = useState<boolean>(true);
+  const [openModal, setOpenModal] = useState<'none' | 'musyawarah' | 'diplomasi'>('none');
+  const [toast, setToast] = useState<string | null>(null);
+
+  const toastTimerRef = useRef<number | null>(null);
+  const showToast = (msg: string) => {
+    setToast(msg);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 4200);
+  };
+
+  const handleStartSeason = (factionId: string) => {
+    const initial = createInitialState(factionId);
+    setGameState(initial);
+    setSelectedNodeId(FACTIONS_BY_ID[factionId].capitalNodeId);
+    setDispatchMode('none');
+    setOpenModal('none');
+  };
+
+  // Simulation loop driven by requestAnimationFrame
+  useEffect(() => {
+    if (!gameState || gameState.speed === 0) return;
+    let lastTime = performance.now();
+    let accRealSec = 0;
+    let rafId = 0;
+
+    const loop = (now: number) => {
+      const dtSec = Math.min(0.25, (now - lastTime) / 1000);
+      lastTime = now;
+      accRealSec += dtSec;
+
+      if (accRealSec >= 0.25) {
+        const chunk = accRealSec;
+        accRealSec = 0;
+        setGameState((prev) => {
+          if (!prev || prev.speed === 0) return prev;
+          // At speed 60x: 1 real second = 1 in-game minute
+          // At speed 360x: 1 real second = 6 in-game minutes
+          const deltaGameMinutes = (chunk * prev.speed) / 60;
+          return tickWorld(prev, deltaGameMinutes);
+        });
+      }
+      rafId = requestAnimationFrame(loop);
+    };
+
+    rafId = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(rafId);
+  }, [Boolean(gameState), gameState?.speed]);
+
+  if (!gameState) {
+    return <FactionSelectScreen onStart={handleStartSeason} />;
+  }
+
+  const handleActionResult = (res: { state: GameState; error?: string }) => {
+    setGameState(res.state);
+    if (res.error) showToast(res.error);
+  };
+
+  const handleDispatchTarget = (targetNodeId: string) => {
+    if (!selectedNodeId) return;
+    if (dispatchMode === 'army') {
+      handleActionResult(dispatchArmy(gameState, selectedNodeId, targetNodeId));
+    } else if (dispatchMode === 'convoy') {
+      handleActionResult(sendSupplyConvoy(gameState, selectedNodeId, targetNodeId));
+    }
+    setDispatchMode('none');
+  };
+
+  const handleAttackFromNearest = (targetNodeId: string) => {
+    const owned = getFactionNodes(gameState, gameState.playerFactionId).filter(
+      (n) => totalTroops(n.garrison) >= 15,
+    );
+    if (owned.length === 0) {
+      showToast('Tidak ada wilayah dengan cukup pasukan untuk dikirim.');
+      return;
+    }
+
+    let bestNode = owned[0];
+    let bestSteps = Infinity;
+    for (const candidate of owned) {
+      const r = findShortestPath(gameState, candidate.id, targetNodeId);
+      if (r && r.path.length < bestSteps) {
+        bestSteps = r.path.length;
+        bestNode = candidate;
+      }
+    }
+
+    handleActionResult(dispatchArmy(gameState, bestNode.id, targetNodeId));
+  };
+
+  const latestNotif = gameState.notifications[0];
+
+  return (
+    <div style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+      <TopHud
+        state={gameState}
+        showSupplyOverlay={showSupplyOverlay}
+        onChangeSpeed={(speed) => setGameState((s) => (s ? { ...s, speed } : s))}
+        onJumpToSiege={() => {
+          setGameState((s) => (s ? advanceToNextSiegeWindow(s) : s));
+          showToast('Waktu dipercepat ke Siege Window (19.00 WIB)!');
+        }}
+        onToggleSupply={() => setShowSupplyOverlay((v) => !v)}
+        onOpenMusyawarah={() => setOpenModal('musyawarah')}
+        onOpenDiplomacy={() => setOpenModal('diplomasi')}
+        onUpgradeTier={() => handleActionResult(upgradeFactionTier(gameState))}
+        onFocusDisaster={(nid) => setSelectedNodeId(nid)}
+      />
+
+      <main style={{ position: 'relative', flex: 1, minHeight: 0 }}>
+        <WorldMapCanvas
+          state={gameState}
+          selectedNodeId={selectedNodeId}
+          dispatchMode={dispatchMode}
+          showSupplyOverlay={showSupplyOverlay}
+          onSelectNode={(id) => setSelectedNodeId(id)}
+          onDispatchTarget={handleDispatchTarget}
+          onCancelDispatch={() => setDispatchMode('none')}
+        />
+
+        {/* Latest chronicle notification pill */}
+        {(toast || latestNotif) && (
+          <div
+            className="panel-surface"
+            style={{
+              position: 'absolute',
+              top: 12,
+              left: 14,
+              maxWidth: 420,
+              padding: '8px 12px',
+              borderRadius: 10,
+              fontSize: 12,
+              borderColor: toast
+                ? '#f87171'
+                : latestNotif?.tone === 'danger'
+                  ? '#ef4444'
+                  : latestNotif?.tone === 'success'
+                    ? '#22c55e'
+                    : 'var(--border-gold)',
+              zIndex: 18,
+            }}
+          >
+            {toast ? `⚠️ ${toast}` : `📜 [H${latestNotif.day} ${String(latestNotif.hour).padStart(2, '0')}:00] ${latestNotif.text}`}
+          </div>
+        )}
+
+        {/* Selected Node Drawer */}
+        {selectedNodeId && (
+          <NodeInspector
+            state={gameState}
+            nodeId={selectedNodeId}
+            onClose={() => {
+              setSelectedNodeId(null);
+              setDispatchMode('none');
+            }}
+            onUpgradeBuilding={(nid, b) => handleActionResult(upgradeNodeBuilding(gameState, nid, b))}
+            onRecruit={(nid, u, amt) => handleActionResult(recruitTroops(gameState, nid, u, amt))}
+            onStartDispatchArmy={() => setDispatchMode('army')}
+            onStartDispatchConvoy={() => setDispatchMode('convoy')}
+            onAttackSelectedFromNearest={handleAttackFromNearest}
+            onStabilizeNode={(nid) => handleActionResult(stabilizeNode(gameState, nid))}
+            onSendDisasterRelief={(nid) => handleActionResult(sendDisasterRelief(gameState, nid))}
+            onOpenMusyawarah={() => setOpenModal('musyawarah')}
+          />
+        )}
+      </main>
+
+      {/* Modals */}
+      {openModal === 'musyawarah' && (
+        <MusyawarahModal
+          state={gameState}
+          onClose={() => setOpenModal('none')}
+          onVote={(pid, ch) => setGameState((s) => (s ? castVote(s, pid, ch) : s))}
+          onSubmitProposal={(payload) => handleActionResult(submitProposal(gameState, payload))}
+        />
+      )}
+
+      {openModal === 'diplomasi' && (
+        <DiplomacyPrasastiModal
+          state={gameState}
+          onClose={() => setOpenModal('none')}
+          onRespondUltimatum={(wid, pay) => setGameState((s) => (s ? respondUltimatum(s, wid, pay) : s))}
+          onRestartSeason={() => setGameState(null)}
+        />
+      )}
+
+      {/* Mandala Choice Dialog when defeating a rival capital */}
+      {gameState.pendingMandalaChoice && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(4, 15, 13, 0.85)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 20,
+            zIndex: 60,
+          }}
+        >
+          <div className="panel-surface" style={{ maxWidth: 520, borderRadius: 16, padding: 24 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, color: 'var(--gold-bright)', marginBottom: 8 }}>
+              <Handshake size={24} />
+              <h2 className="font-display" style={{ margin: 0, fontSize: 22 }}>
+                Keputusan Mandala: {FACTIONS_BY_ID[gameState.pendingMandalaChoice.defeatedFactionId]?.name}
+              </h2>
+            </div>
+            <p style={{ fontSize: 13, color: 'var(--parchment)', lineHeight: 1.6 }}>
+              Balai Ibukota <strong>{gameState.nodes[gameState.pendingMandalaChoice.capturedNodeId]?.name}</strong>{' '}
+              berhasil ditaklukkan! Pilih cara menegakkan kekuasaan Mandala atas wilayah yang kalah:
+            </p>
+            <div style={{ display: 'grid', gap: 10, marginTop: 16 }}>
+              <button
+                onClick={() => setGameState((s) => (s ? chooseMandalaOutcome(s, 'vassal') : s))}
+                className="btn-gold"
+                style={{ padding: 12, borderRadius: 10, textAlign: 'left', display: 'flex', gap: 10, alignItems: 'center' }}
+              >
+                <Crown size={20} />
+                <div>
+                  <div style={{ fontWeight: 700, fontSize: 14 }}>Jadikan Vassal Mandala (Direkomendasikan)</div>
+                  <div style={{ fontSize: 11, opacity: 0.85 }}>
+                    Lawan tetap bermain, membayar upeti Beras/Rempah/Emas berkala & membuka jalur supply bagi pasukanku!
+                  </div>
+                </div>
+              </button>
+              <button
+                onClick={() => setGameState((s) => (s ? chooseMandalaOutcome(s, 'annex') : s))}
+                className="btn-ghost"
+                style={{ padding: 12, borderRadius: 10, textAlign: 'left', display: 'flex', gap: 10, alignItems: 'center' }}
+              >
+                <Shield size={20} />
+                <div>
+                  <div style={{ fontWeight: 700, fontSize: 14 }}>Kuasai Langsung Wilayahnya</div>
+                  <div style={{ fontSize: 11, color: 'var(--parchment-muted)' }}>
+                    Ibukota masuk kendali langsung dengan masa Konsolidasi 72 jam & risiko pemberontakan lebih tinggi.
+                  </div>
+                </div>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Season Victory Modal */}
+      {gameState.winnerFactionId && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(4, 15, 13, 0.88)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 20,
+            zIndex: 70,
+          }}
+        >
+          <div className="panel-surface" style={{ maxWidth: 480, borderRadius: 16, padding: 28, textAlign: 'center' }}>
+            <div style={{ fontSize: 42, marginBottom: 8 }}>
+              {FACTIONS_BY_ID[gameState.winnerFactionId]?.crest}
+            </div>
+            <h2 className="font-display" style={{ margin: 0, fontSize: 26, color: 'var(--gold-bright)' }}>
+              Hegemoni Nusantara Tercapai!
+            </h2>
+            <p style={{ fontSize: 14, color: 'var(--parchment)', lineHeight: 1.6 }}>
+              <strong>{FACTIONS_BY_ID[gameState.winnerFactionId]?.name}</strong> menuntaskan pembangunan{' '}
+              <strong>Candi Agung</strong> pada Hari {gameState.day} dan dinobatkan sebagai pemenang Season 1!
+            </p>
+            <button
+              onClick={() => setGameState(null)}
+              className="btn-gold"
+              style={{ marginTop: 12, padding: '10px 20px', borderRadius: 10, fontSize: 14 }}
+            >
+              Mulai Season Baru / Pilih Fraksi Lain
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default App;
