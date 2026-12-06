@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { Crown, Handshake, Shield } from 'lucide-react';
+import { Crown, Globe, Handshake, Home, Shield } from 'lucide-react';
 import { DiplomacyPrasastiModal } from './components/DiplomacyPrasastiModal';
 import { FactionSelectScreen } from './components/FactionSelectScreen';
 import { MusyawarahModal } from './components/MusyawarahModal';
 import { NodeInspector } from './components/NodeInspector';
 import { TopHud } from './components/TopHud';
+import { VillageViewCanvas } from './components/VillageViewCanvas';
 import { WorldMapCanvas } from './components/WorldMapCanvas';
 import {
   advanceToNextSiegeWindow,
@@ -12,8 +13,11 @@ import {
   chooseMandalaOutcome,
   createInitialState,
   dispatchArmy,
+  donateSupplyToFaction,
   findShortestPath,
   getFactionNodes,
+  harvestAllVillage,
+  harvestVillageBuilding,
   recruitTroops,
   respondUltimatum,
   sendDisasterRelief,
@@ -24,12 +28,14 @@ import {
   totalTroops,
   upgradeFactionTier,
   upgradeNodeBuilding,
+  upgradeVillageBuilding,
 } from './game/engine';
 import { FACTIONS_BY_ID } from './game/factions';
 import { GameState } from './game/types';
 
 export function App() {
   const [gameState, setGameState] = useState<GameState | null>(null);
+  const [viewMode, setViewMode] = useState<'village' | 'world'>('village');
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [dispatchMode, setDispatchMode] = useState<'none' | 'army' | 'convoy'>('none');
   const [showSupplyOverlay, setShowSupplyOverlay] = useState<boolean>(true);
@@ -46,6 +52,7 @@ export function App() {
   const handleStartSeason = (factionId: string) => {
     const initial = createInitialState(factionId);
     setGameState(initial);
+    setViewMode('village');
     setSelectedNodeId(FACTIONS_BY_ID[factionId].capitalNodeId);
     setDispatchMode('none');
     setOpenModal('none');
@@ -128,6 +135,7 @@ export function App() {
     <div style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
       <TopHud
         state={gameState}
+        viewMode={viewMode}
         showSupplyOverlay={showSupplyOverlay}
         onChangeSpeed={(speed) => setGameState((s) => (s ? { ...s, speed } : s))}
         onJumpToSiege={() => {
@@ -138,19 +146,70 @@ export function App() {
         onOpenMusyawarah={() => setOpenModal('musyawarah')}
         onOpenDiplomacy={() => setOpenModal('diplomasi')}
         onUpgradeTier={() => handleActionResult(upgradeFactionTier(gameState))}
-        onFocusDisaster={(nid) => setSelectedNodeId(nid)}
+        onFocusDisaster={(nid) => {
+          setViewMode('world');
+          setSelectedNodeId(nid);
+        }}
       />
 
       <main style={{ position: 'relative', flex: 1, minHeight: 0 }}>
-        <WorldMapCanvas
-          state={gameState}
-          selectedNodeId={selectedNodeId}
-          dispatchMode={dispatchMode}
-          showSupplyOverlay={showSupplyOverlay}
-          onSelectNode={(id) => setSelectedNodeId(id)}
-          onDispatchTarget={handleDispatchTarget}
-          onCancelDispatch={() => setDispatchMode('none')}
-        />
+        {viewMode === 'village' ? (
+          <VillageViewCanvas
+            state={gameState}
+            onUpgradeBuilding={(bid) => handleActionResult(upgradeVillageBuilding(gameState, bid))}
+            onHarvestBuilding={(bid) => setGameState((s) => (s ? harvestVillageBuilding(s, bid) : s))}
+            onHarvestAll={() => setGameState((s) => (s ? harvestAllVillage(s) : s))}
+            onDonateSupply={() => handleActionResult(donateSupplyToFaction(gameState))}
+            onRecruitHome={(u, amt) =>
+              handleActionResult(recruitTroops(gameState, gameState.playerVillage.homeNodeId, u, amt))
+            }
+            onOpenMusyawarah={() => setOpenModal('musyawarah')}
+          />
+        ) : (
+          <WorldMapCanvas
+            state={gameState}
+            selectedNodeId={selectedNodeId}
+            dispatchMode={dispatchMode}
+            showSupplyOverlay={showSupplyOverlay}
+            onSelectNode={(id) => setSelectedNodeId(id)}
+            onDispatchTarget={handleDispatchTarget}
+            onCancelDispatch={() => setDispatchMode('none')}
+          />
+        )}
+
+        {/* RoK-style Bottom-Left View Switcher */}
+        <button
+          onClick={() => {
+            setDispatchMode('none');
+            setViewMode((v) => (v === 'village' ? 'world' : 'village'));
+          }}
+          className="btn-gold"
+          style={{
+            position: 'absolute',
+            bottom: 14,
+            left: 14,
+            padding: '10px 16px',
+            borderRadius: 12,
+            fontSize: 13,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
+            boxShadow: '0 8px 24px rgba(0,0,0,0.5)',
+            zIndex: 28,
+          }}
+        >
+          {viewMode === 'village' ? (
+            <>
+              <Globe size={17} />
+              Peta Nusantara
+            </>
+          ) : (
+            <>
+              <Home size={17} />
+              Desaku
+            </>
+          )}
+        </button>
 
         {/* Latest chronicle notification pill */}
         {(toast || latestNotif) && (
@@ -158,7 +217,7 @@ export function App() {
             className="panel-surface"
             style={{
               position: 'absolute',
-              top: 12,
+              top: viewMode === 'village' ? 76 : 12,
               left: 14,
               maxWidth: 420,
               padding: '8px 12px',
@@ -178,8 +237,8 @@ export function App() {
           </div>
         )}
 
-        {/* Selected Node Drawer */}
-        {selectedNodeId && (
+        {/* Selected Node Drawer (World Map only) */}
+        {viewMode === 'world' && selectedNodeId && (
           <NodeInspector
             state={gameState}
             nodeId={selectedNodeId}

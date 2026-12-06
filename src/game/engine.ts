@@ -14,11 +14,16 @@ import {
   MapEdge,
   MapNode,
   MovingForce,
+  PlayerRoleInFaction,
+  PlayerVillage,
   PrasastiEntry,
   Proposal,
   ProposalType,
   ResourcePool,
+  ResourceType,
   UnitType,
+  VillageBuildingId,
+  VillageBuildingState,
 } from './types';
 
 export const UNIT_COSTS: Record<UnitType, Partial<ResourcePool>> = {
@@ -35,6 +40,111 @@ export const UNIT_POWER: Record<UnitType, number> = {
   kavaleri: 1.65,
   meriam: 2.6,
   armada: 1.85,
+};
+
+export const VILLAGE_BUILDING_META: Record<
+  VillageBuildingId,
+  {
+    id: VillageBuildingId;
+    name: string;
+    icon: string;
+    description: string;
+    baseCost: Partial<ResourcePool>;
+    harvestResource: ResourceType | null;
+    harvestPerHourPerLevel: number;
+    maxLevel: number;
+  }
+> = {
+  pendopo: {
+    id: 'pendopo',
+    name: 'Pendopo Agung',
+    icon: '🏛️',
+    description: 'Pusat pemerintahan desamu. Naikkan ke Lv.2 (Desa) & Lv.4 (Kadipaten) serta sumbang supply fraksi.',
+    baseCost: { kayu: 90, beras: 80, emas: 70 },
+    harvestResource: null,
+    harvestPerHourPerLevel: 0,
+    maxLevel: 5,
+  },
+  sawah: {
+    id: 'sawah',
+    name: 'Sawah Terasering',
+    icon: '🌾',
+    description: 'Menghasilkan panen Beras berkala yang bisa langsung diklik panen untuk makan rakyat & pasukan.',
+    baseCost: { kayu: 50, emas: 30 },
+    harvestResource: 'beras',
+    harvestPerHourPerLevel: 26,
+    maxLevel: 5,
+  },
+  lumbung: {
+    id: 'lumbung',
+    name: 'Lumbung Padi',
+    icon: '🏚️',
+    description: 'Menjaga status jalur supply desa tetap Hijau (Aman) & meningkatkan kapasitas cadangan pangan.',
+    baseCost: { kayu: 75, beras: 40, emas: 40 },
+    harvestResource: null,
+    harvestPerHourPerLevel: 0,
+    maxLevel: 5,
+  },
+  jati: {
+    id: 'jati',
+    name: 'Penggergajian Jati',
+    icon: '🪵',
+    description: 'Mengolah Kayu Jati untuk pembangunan desa, benteng, dan galangan kapal.',
+    baseCost: { beras: 45, emas: 35 },
+    harvestResource: 'kayu',
+    harvestPerHourPerLevel: 20,
+    maxLevel: 5,
+  },
+  pandai_besi: {
+    id: 'pandai_besi',
+    name: 'Pandai Besi & Keris',
+    icon: '⚒️',
+    description: 'Menempa Besi & Belerang untuk persenjataan pasukan elit serta meriam.',
+    baseCost: { kayu: 80, emas: 55 },
+    harvestResource: 'besi',
+    harvestPerHourPerLevel: 14,
+    maxLevel: 5,
+  },
+  pasar: {
+    id: 'pasar',
+    name: 'Pasar Desa',
+    icon: '⚖️',
+    description: 'Perdagangan lokal menghasilkan Emas & bonus komoditas Rempah Nusantara.',
+    baseCost: { kayu: 85, beras: 45, emas: 50 },
+    harvestResource: 'emas',
+    harvestPerHourPerLevel: 18,
+    maxLevel: 5,
+  },
+  pelabuhan: {
+    id: 'pelabuhan',
+    name: 'Dermaga Sungai & Garam',
+    icon: '⛵',
+    description: 'Memproduksi Garam pengawet bekal sekaligus menghubungkan desamu ke konvoi laut fraksi.',
+    baseCost: { kayu: 95, emas: 60 },
+    harvestResource: 'garam',
+    harvestPerHourPerLevel: 14,
+    maxLevel: 5,
+  },
+  barak: {
+    id: 'barak',
+    name: 'Barak Laskar',
+    icon: '⚔️',
+    description: 'Melatih Infanteri, Pemanah, Kavaleri, Meriam, dan Kapal Jung untuk membantu perang fraksi.',
+    baseCost: { kayu: 90, besi: 40, emas: 55 },
+    harvestResource: null,
+    harvestPerHourPerLevel: 0,
+    maxLevel: 5,
+  },
+  benteng: {
+    id: 'benteng',
+    name: 'Tembok & Menara Jaga',
+    icon: '🛡️',
+    description: 'Memperkuat pertahanan desa dari serangan musuh serta mengurangi dampak gempa.',
+    baseCost: { kayu: 110, besi: 60, emas: 70 },
+    harvestResource: null,
+    harvestPerHourPerLevel: 0,
+    maxLevel: 5,
+  },
 };
 
 export const BUILDING_COSTS: Record<BuildingType, Partial<ResourcePool>> = {
@@ -205,7 +315,7 @@ export function createInitialState(playerFactionId: string): GameState {
       taxRate: 5,
       treasuryEmas: 250,
       council: {
-        adipati: isPlayer ? 'Kamu (Adipati)' : def.commander.name,
+        adipati: isPlayer ? `Ki Wira (${def.capitalName})` : def.commander.name,
         senopati: def.commander.name,
         syahbandar: `Syahbandar ${def.capitalName}`,
         bendahara: `Bendahara ${def.capitalName}`,
@@ -217,6 +327,56 @@ export function createInitialState(playerFactionId: string): GameState {
       contributionPoints: 120,
     };
   }
+
+  const playerDef = FACTIONS_BY_ID[playerFactionId];
+  const playerVillage: PlayerVillage = {
+    name: `Dusun ${playerDef.capitalName} Baru`,
+    homeNodeId: playerDef.capitalNodeId,
+    tier: 'dusun',
+    role: 'Kepala Dusun',
+    buildings: {
+      pendopo: { id: 'pendopo', level: 1, pendingHarvest: 0 },
+      sawah: { id: 'sawah', level: 1, pendingHarvest: 22 },
+      lumbung: { id: 'lumbung', level: 1, pendingHarvest: 0 },
+      jati: { id: 'jati', level: 1, pendingHarvest: 16 },
+      pandai_besi: { id: 'pandai_besi', level: 0, pendingHarvest: 0 },
+      pasar: { id: 'pasar', level: 0, pendingHarvest: 0 },
+      pelabuhan: { id: 'pelabuhan', level: 1, pendingHarvest: 10 },
+      barak: { id: 'barak', level: 1, pendingHarvest: 0 },
+      benteng: { id: 'benteng', level: 0, pendingHarvest: 0 },
+    },
+    fellowMembers: [
+      {
+        id: 'fm_1',
+        name: `Ki Wira ${playerDef.capitalName}`,
+        villageName: `Kadipaten ${playerDef.capitalName} Tengah`,
+        role: 'Adipati Fraksi',
+        contribution: 495,
+      },
+      {
+        id: 'fm_2',
+        name: playerDef.commander.name,
+        villageName: `Ksatrian ${playerDef.capitalName}`,
+        role: 'Senopati Perang',
+        contribution: 380,
+      },
+      {
+        id: 'fm_3',
+        name: 'Nyai Rara Dagang',
+        villageName: 'Desa Muara Bandar',
+        role: 'Syahbandar Logistik',
+        contribution: 260,
+      },
+      {
+        id: 'fm_4',
+        name: 'Kakang Sura',
+        villageName: 'Dusun Pesisir Timur',
+        role: 'Kepala Desa',
+        contribution: 165,
+      },
+    ],
+    totalDonatedBeras: 0,
+  };
 
   const state: GameState = {
     playerFactionId,
@@ -231,6 +391,7 @@ export function createInitialState(playerFactionId: string): GameState {
     nodes,
     edges,
     factions,
+    playerVillage,
     movingForces: [],
     relations: {},
     wars: [],
@@ -244,11 +405,10 @@ export function createInitialState(playerFactionId: string): GameState {
     notifications: [],
   };
 
-  const playerDef = FACTIONS_BY_ID[playerFactionId];
   addPrasasti(
     state,
     'politik',
-    `Season 1 dimulai! ${playerDef.name} resmi menegakkan Balai di ${playerDef.capitalName}. Angin Muson Barat berhembus selama 7 hari.`,
+    `Season 1 dimulai! Desamu berdiri di bawah panji ${playerDef.name} (${playerDef.capitalName}). Angin Muson Barat berhembus selama 7 hari.`,
   );
 
   // Seed one initial friendly proposal in player's Balai Musyawarah so voting can be tried right away
@@ -1009,10 +1169,19 @@ export function tickWorld(rawState: GameState, deltaGameMinutes: number): GameSt
   if (deltaGameMinutes <= 0 || rawState.winnerFactionId) return rawState;
 
   // Shallow clone top-level collections for React immutability
+  const clonedVillageBuildings = {} as Record<VillageBuildingId, VillageBuildingState>;
+  for (const key of Object.keys(rawState.playerVillage.buildings) as VillageBuildingId[]) {
+    clonedVillageBuildings[key] = { ...rawState.playerVillage.buildings[key] };
+  }
+
   const state: GameState = {
     ...rawState,
     nodes: { ...rawState.nodes },
     factions: { ...rawState.factions },
+    playerVillage: {
+      ...rawState.playerVillage,
+      buildings: clonedVillageBuildings,
+    },
     movingForces: rawState.movingForces.map((m) => ({
       ...m,
       troops: { ...m.troops },
@@ -1196,6 +1365,30 @@ export function tickWorld(rawState: GameState, deltaGameMinutes: number): GameSt
 
   // Lightweight AI step
   runAiStep(state, deltaHours);
+
+  // Player village harvest buildup & role rank sync
+  for (const key of Object.keys(state.playerVillage.buildings) as VillageBuildingId[]) {
+    const bState = state.playerVillage.buildings[key];
+    const meta = VILLAGE_BUILDING_META[key];
+    if (bState.level > 0 && meta.harvestResource) {
+      const cap = bState.level * 120;
+      const gain = bState.level * meta.harvestPerHourPerLevel * deltaHours;
+      bState.pendingHarvest = Math.min(cap, bState.pendingHarvest + gain);
+    }
+  }
+  const pts = state.factions[state.playerFactionId].contributionPoints;
+  const computedRole: PlayerRoleInFaction =
+    pts >= 500
+      ? 'Adipati'
+      : pts >= 350
+        ? 'Syahbandar'
+        : pts >= 200
+          ? 'Kepala Desa'
+          : 'Kepala Dusun';
+  state.playerVillage.role = computedRole;
+  if (computedRole === 'Adipati') {
+    state.factions[state.playerFactionId].council.adipati = 'Kamu (Adipati)';
+  }
 
   // RNG Disasters tick & spawn
   const remainingDisasters: ActiveDisaster[] = [];
@@ -1827,6 +2020,206 @@ export function sendDisasterRelief(
   addNotification(
     state,
     `Bantuan darurat tiba di ${node.name}! Durasi bencana dipangkas 50% (+30 poin kontribusi).`,
+    'success',
+  );
+  return { state };
+}
+
+export function upgradeVillageBuilding(
+  rawState: GameState,
+  buildingId: VillageBuildingId,
+): { state: GameState; error?: string } {
+  const bState = rawState.playerVillage.buildings[buildingId];
+  const meta = VILLAGE_BUILDING_META[buildingId];
+  if (!bState || !meta) return { state: rawState, error: 'Bangunan tidak ditemukan.' };
+  if (bState.level >= meta.maxLevel) {
+    return { state: rawState, error: `${meta.name} sudah mencapai level maksimal (Lv.${meta.maxLevel}).` };
+  }
+
+  const levelMult = 1 + bState.level * 0.5;
+  const def = FACTIONS_BY_ID[rawState.playerFactionId];
+  const cost: Partial<ResourcePool> = {};
+  for (const [k, v] of Object.entries(meta.baseCost)) {
+    if (!v) continue;
+    let val = Math.round(v * levelMult);
+    if (buildingId === 'pelabuhan' && k === 'kayu') {
+      val = Math.round(val * def.modifiers.shipCostMult);
+    }
+    cost[k as keyof ResourcePool] = val;
+  }
+
+  const faction = rawState.factions[rawState.playerFactionId];
+  if (!canAfford(faction.resources, cost)) {
+    return { state: rawState, error: 'Resource belum cukup untuk upgrade bangunan ini.' };
+  }
+
+  const newLevel = bState.level + 1;
+  const clonedBuildings = {
+    ...rawState.playerVillage.buildings,
+    [buildingId]: { ...bState, level: newLevel },
+  };
+
+  let nextVillageTier = rawState.playerVillage.tier;
+  if (buildingId === 'pendopo') {
+    if (newLevel >= 4) nextVillageTier = 'kadipaten';
+    else if (newLevel >= 2) nextVillageTier = 'desa';
+  }
+
+  const newVillageName =
+    nextVillageTier === 'kadipaten'
+      ? `Kadipaten ${def.capitalName} Raya`
+      : nextVillageTier === 'desa'
+        ? `Desa ${def.capitalName} Maju`
+        : rawState.playerVillage.name;
+
+  // Sync corresponding macro node building if applicable
+  const homeNode = rawState.nodes[rawState.playerVillage.homeNodeId];
+  const mappedMacro: Partial<Record<VillageBuildingId, BuildingType>> = {
+    sawah: 'sawah',
+    lumbung: 'lumbung',
+    barak: 'barak',
+    benteng: 'benteng',
+    pelabuhan: 'pelabuhan',
+  };
+  const macroKey = mappedMacro[buildingId];
+
+  const updatedNodes = { ...rawState.nodes };
+  if (homeNode && macroKey && homeNode.ownerFactionId === rawState.playerFactionId) {
+    updatedNodes[homeNode.id] = {
+      ...homeNode,
+      buildings: {
+        ...homeNode.buildings,
+        [macroKey]: Math.min(5, Math.max(homeNode.buildings[macroKey], newLevel)),
+      },
+    };
+  }
+
+  const state: GameState = {
+    ...rawState,
+    nodes: updatedNodes,
+    playerVillage: {
+      ...rawState.playerVillage,
+      tier: nextVillageTier,
+      name: newVillageName,
+      buildings: clonedBuildings,
+    },
+    factions: {
+      ...rawState.factions,
+      [rawState.playerFactionId]: {
+        ...faction,
+        resources: { ...faction.resources },
+        contributionPoints: faction.contributionPoints + 25,
+      },
+    },
+  };
+
+  spendResources(state.factions[rawState.playerFactionId].resources, cost);
+  recomputeSupplyAndRates(state);
+  addNotification(
+    state,
+    `${meta.icon} ${meta.name} naik ke Lv.${newLevel}! (+25 Poin Kontribusi Fraksi)`,
+    'success',
+  );
+  return { state };
+}
+
+export function harvestVillageBuilding(
+  rawState: GameState,
+  buildingId: VillageBuildingId,
+): GameState {
+  const bState = rawState.playerVillage.buildings[buildingId];
+  const meta = VILLAGE_BUILDING_META[buildingId];
+  if (!bState || !meta || !meta.harvestResource || bState.pendingHarvest < 1) return rawState;
+
+  const amount = Math.floor(bState.pendingHarvest);
+  const faction = rawState.factions[rawState.playerFactionId];
+  const newResources = { ...faction.resources };
+  newResources[meta.harvestResource] += amount;
+  if (buildingId === 'pasar') {
+    newResources.rempah += Math.floor(amount * 0.35);
+  }
+
+  return {
+    ...rawState,
+    playerVillage: {
+      ...rawState.playerVillage,
+      buildings: {
+        ...rawState.playerVillage.buildings,
+        [buildingId]: { ...bState, pendingHarvest: bState.pendingHarvest - amount },
+      },
+    },
+    factions: {
+      ...rawState.factions,
+      [rawState.playerFactionId]: {
+        ...faction,
+        resources: newResources,
+      },
+    },
+  };
+}
+
+export function harvestAllVillage(rawState: GameState): GameState {
+  let state = rawState;
+  for (const key of Object.keys(rawState.playerVillage.buildings) as VillageBuildingId[]) {
+    state = harvestVillageBuilding(state, key);
+  }
+  addNotification(state, 'Semua hasil panen & produksi desa telah disimpan ke lumbung!', 'success');
+  return state;
+}
+
+export function donateSupplyToFaction(rawState: GameState): { state: GameState; error?: string } {
+  const faction = rawState.factions[rawState.playerFactionId];
+  const cost = { beras: 100, kayu: 40 };
+  if (!canAfford(faction.resources, cost)) {
+    return { state: rawState, error: 'Butuh 100 Beras & 40 Kayu Jati untuk menyumbang supply ke fraksi.' };
+  }
+
+  const homeNode = rawState.nodes[rawState.playerVillage.homeNodeId];
+  const updatedNodes = { ...rawState.nodes };
+  if (homeNode && homeNode.ownerFactionId === rawState.playerFactionId) {
+    updatedNodes[homeNode.id] = {
+      ...homeNode,
+      morale: Math.min(100, homeNode.morale + 10),
+    };
+  }
+
+  const newPts = faction.contributionPoints + 65;
+  const nextRole: PlayerRoleInFaction =
+    newPts >= 500
+      ? 'Adipati'
+      : newPts >= 350
+        ? 'Syahbandar'
+        : newPts >= 200
+          ? 'Kepala Desa'
+          : 'Kepala Dusun';
+
+  const state: GameState = {
+    ...rawState,
+    nodes: updatedNodes,
+    playerVillage: {
+      ...rawState.playerVillage,
+      role: nextRole,
+      totalDonatedBeras: rawState.playerVillage.totalDonatedBeras + 100,
+    },
+    factions: {
+      ...rawState.factions,
+      [rawState.playerFactionId]: {
+        ...faction,
+        resources: { ...faction.resources },
+        contributionPoints: newPts,
+        council: {
+          ...faction.council,
+          adipati: nextRole === 'Adipati' ? 'Kamu (Adipati)' : faction.council.adipati,
+        },
+      },
+    },
+  };
+
+  spendResources(state.factions[rawState.playerFactionId].resources, cost);
+  recomputeSupplyAndRates(state);
+  addNotification(
+    state,
+    `Konvoi supply dari desamu diterima fraksi! +65 Poin Kontribusi (Jabatan: ${nextRole}).`,
     'success',
   );
   return { state };

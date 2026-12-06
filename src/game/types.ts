@@ -237,6 +237,47 @@ export interface GameNotification {
   hour: number;
 }
 
+export type VillageBuildingId =
+  | 'pendopo'
+  | 'sawah'
+  | 'lumbung'
+  | 'jati'
+  | 'pandai_besi'
+  | 'pasar'
+  | 'pelabuhan'
+  | 'barak'
+  | 'benteng';
+
+export interface VillageBuildingState {
+  id: VillageBuildingId;
+  level: number;
+  pendingHarvest: number;
+}
+
+export type PlayerRoleInFaction =
+  | 'Kepala Dusun'
+  | 'Kepala Desa'
+  | 'Syahbandar'
+  | 'Adipati';
+
+export interface FellowVillager {
+  id: string;
+  name: string;
+  villageName: string;
+  role: string;
+  contribution: number;
+}
+
+export interface PlayerVillage {
+  name: string;
+  homeNodeId: string;
+  tier: 'dusun' | 'desa' | 'kadipaten';
+  role: PlayerRoleInFaction;
+  buildings: Record<VillageBuildingId, VillageBuildingState>;
+  fellowMembers: FellowVillager[];
+  totalDonatedBeras: number;
+}
+
 export interface GameState {
   playerFactionId: string;
   speed: 0 | 1 | 60 | 360;
@@ -250,6 +291,7 @@ export interface GameState {
   nodes: Record<string, MapNode>;
   edges: MapEdge[];
   factions: Record<string, FactionState>;
+  playerVillage: PlayerVillage;
   movingForces: MovingForce[];
   relations: Record<string, DiplomaticRelation>;
   wars: WarDeclaration[];

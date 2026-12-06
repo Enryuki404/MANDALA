@@ -16,6 +16,7 @@ import { GameState, ResourceType } from '../game/types';
 
 interface TopHudProps {
   state: GameState;
+  viewMode: 'village' | 'world';
   showSupplyOverlay: boolean;
   onChangeSpeed: (speed: 0 | 1 | 60 | 360) => void;
   onJumpToSiege: () => void;
@@ -37,6 +38,7 @@ const RES_META: { key: ResourceType; label: string; icon: string }[] = [
 
 export const TopHud: React.FC<TopHudProps> = ({
   state,
+  viewMode,
   showSupplyOverlay,
   onChangeSpeed,
   onJumpToSiege,
@@ -253,19 +255,21 @@ export const TopHud: React.FC<TopHudProps> = ({
             </button>
           )}
 
-          <button
-            onClick={onToggleSupply}
-            className="btn-ghost"
-            style={{
-              padding: '5px 9px',
-              borderRadius: 8,
-              fontSize: 11,
-              borderColor: showSupplyOverlay ? '#22c55e' : undefined,
-              color: showSupplyOverlay ? '#86efac' : undefined,
-            }}
-          >
-            {showSupplyOverlay ? '🟢 Supply ON' : 'Supply OFF'}
-          </button>
+          {viewMode === 'world' && (
+            <button
+              onClick={onToggleSupply}
+              className="btn-ghost"
+              style={{
+                padding: '5px 9px',
+                borderRadius: 8,
+                fontSize: 11,
+                borderColor: showSupplyOverlay ? '#22c55e' : undefined,
+                color: showSupplyOverlay ? '#86efac' : undefined,
+              }}
+            >
+              {showSupplyOverlay ? '🟢 Supply ON' : 'Supply OFF'}
+            </button>
+          )}
 
           <button
             onClick={onOpenMusyawarah}
@@ -352,6 +356,8 @@ export const TopHud: React.FC<TopHudProps> = ({
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11, color: 'var(--parchment-muted)' }}>
           <Crown size={13} color="var(--gold)" />
+          <span>Jabatan: <strong style={{ color: '#86efac' }}>{state.playerVillage.role}</strong></span>
+          <span>•</span>
           <span>Pajak: <strong style={{ color: '#fff' }}>{faction.taxRate}%</strong></span>
           <span>•</span>
           <span>Kontribusi: <strong style={{ color: 'var(--gold-bright)' }}>{faction.contributionPoints}</strong></span>

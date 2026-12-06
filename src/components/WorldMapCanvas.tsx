@@ -631,7 +631,7 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
         style={{
           position: 'absolute',
           bottom: 14,
-          left: 14,
+          left: 196,
           padding: '8px 12px',
           borderRadius: 10,
           display: 'flex',
@@ -666,7 +666,7 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
           style={{
             position: 'absolute',
             bottom: 58,
-            left: 14,
+            left: 196,
             padding: '8px 12px',
             borderRadius: 10,
             fontSize: 12,
