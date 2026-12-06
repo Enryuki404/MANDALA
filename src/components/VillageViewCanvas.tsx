@@ -25,7 +25,7 @@ interface VillageViewCanvasProps {
 }
 
 const VILLAGE_VW = 1200;
-const VILLAGE_VH = 700;
+const VILLAGE_VH = 675;
 
 interface PlotPos {
   id: VillageBuildingId;
@@ -33,16 +33,17 @@ interface PlotPos {
   y: number;
 }
 
+// Carefully aligned with the painted meadows, terraces, woods, and sandy cove in /assets/village-bg.jpg
 const PLOTS: PlotPos[] = [
-  { id: 'pendopo', x: 585, y: 295 },
-  { id: 'benteng', x: 350, y: 185 },
-  { id: 'barak', x: 785, y: 195 },
-  { id: 'jati', x: 255, y: 315 },
-  { id: 'pandai_besi', x: 425, y: 425 },
-  { id: 'lumbung', x: 735, y: 390 },
-  { id: 'sawah', x: 265, y: 505 },
-  { id: 'pasar', x: 590, y: 495 },
-  { id: 'pelabuhan', x: 935, y: 520 },
+  { id: 'pendopo', x: 545, y: 210 },
+  { id: 'benteng', x: 340, y: 170 },
+  { id: 'barak', x: 375, y: 295 },
+  { id: 'jati', x: 235, y: 340 },
+  { id: 'pandai_besi', x: 505, y: 335 },
+  { id: 'lumbung', x: 705, y: 290 },
+  { id: 'sawah', x: 265, y: 495 },
+  { id: 'pasar', x: 555, y: 445 },
+  { id: 'pelabuhan', x: 735, y: 520 },
 ];
 
 const UNIT_BUTTONS: { key: UnitType; label: string; batch: number }[] = [
@@ -52,6 +53,351 @@ const UNIT_BUTTONS: { key: UnitType; label: string; batch: number }[] = [
   { key: 'meriam', label: 'Meriam (+3)', batch: 3 },
   { key: 'armada', label: 'Kapal Jung (+5)', batch: 5 },
 ];
+
+function drawJogloRoof(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  baseColor: string,
+  highlightColor: string,
+  trimColor: string,
+) {
+  ctx.fillStyle = baseColor;
+  ctx.beginPath();
+  ctx.moveTo(x - w / 2, y);
+  ctx.lineTo(x - w * 0.22, y - h * 0.65);
+  ctx.lineTo(x + w * 0.22, y - h * 0.65);
+  ctx.lineTo(x + w / 2, y);
+  ctx.closePath();
+  ctx.fill();
+
+  // Sunlit left slope highlight
+  ctx.fillStyle = highlightColor;
+  ctx.beginPath();
+  ctx.moveTo(x - w / 2, y);
+  ctx.lineTo(x - w * 0.22, y - h * 0.65);
+  ctx.lineTo(x, y - h * 0.65);
+  ctx.lineTo(x - w * 0.05, y);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.strokeStyle = trimColor;
+  ctx.lineWidth = 1.6;
+  ctx.strokeRect(x - w / 2, y - 1, w, 2);
+
+  // Upper steep pyramid cap
+  ctx.fillStyle = baseColor;
+  ctx.beginPath();
+  ctx.moveTo(x - w * 0.25, y - h * 0.65);
+  ctx.lineTo(x, y - h - 6);
+  ctx.lineTo(x + w * 0.25, y - h * 0.65);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = trimColor;
+  ctx.stroke();
+}
+
+function drawNusantaraBuilding(
+  ctx: CanvasRenderingContext2D,
+  id: VillageBuildingId,
+  x: number,
+  y: number,
+  level: number,
+  factionColor: string,
+  now: number,
+  isNight: boolean,
+) {
+  // Ground ambient shadow
+  ctx.fillStyle = 'rgba(8, 20, 14, 0.36)';
+  ctx.beginPath();
+  ctx.ellipse(x + 4, y + 20, 44 + level * 3, 18 + level * 1.5, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Warm torch/lantern glow at night or dusk
+  if (level > 0 && isNight) {
+    const glow = ctx.createRadialGradient(x, y, 4, x, y, 64);
+    glow.addColorStop(0, 'rgba(251, 191, 36, 0.36)');
+    glow.addColorStop(1, 'rgba(251, 191, 36, 0)');
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(x, y, 64, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  if (level === 0) {
+    // Staked construction plot with blueprint & timber
+    ctx.strokeStyle = '#d4a853';
+    ctx.setLineDash([5, 4]);
+    ctx.lineWidth = 2;
+    ctx.strokeRect(x - 28, y - 14, 56, 34);
+    ctx.setLineDash([]);
+
+    // Corner stakes
+    ctx.fillStyle = '#78350f';
+    for (const [sx, sy] of [
+      [-28, -14],
+      [28, -14],
+      [-28, 20],
+      [28, 20],
+    ]) {
+      ctx.fillRect(x + sx - 2, y + sy - 5, 4, 9);
+    }
+    ctx.fillStyle = '#fef3c7';
+    ctx.font = '700 11px "Plus Jakarta Sans", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('+ Bangun', x, y + 7);
+    return;
+  }
+
+  const trim = level >= 4 ? '#fde047' : '#d4a853';
+  const roofDark = level >= 3 ? '#9a3412' : '#7c2d12';
+  const roofLight = level >= 3 ? '#c2410c' : '#9a3412';
+
+  if (id === 'pendopo') {
+    // Stone Umpak stepped plinth
+    const pw = 66 + level * 6;
+    ctx.fillStyle = '#64748b';
+    ctx.fillRect(x - pw / 2, y + 10, pw, 12);
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillRect(x - pw / 2 + 6, y + 4, pw - 12, 8);
+
+    // Carved teak pillars & warm lit interior
+    ctx.fillStyle = isNight ? '#f59e0b' : '#451a03';
+    ctx.fillRect(x - pw * 0.34, y - 16, pw * 0.68, 22);
+    ctx.fillStyle = '#78350f';
+    for (const px of [-0.36, -0.12, 0.12, 0.36]) {
+      ctx.fillRect(x + pw * px - 2, y - 18, 4, 24);
+    }
+
+    drawJogloRoof(ctx, x, y - 15, pw + 16, 26 + level * 3, roofDark, roofLight, trim);
+
+    // Royal pinnacle spire + waving faction banner
+    ctx.fillStyle = '#fde047';
+    ctx.fillRect(x - 2, y - 50 - level * 3, 4, 10);
+    const wave = Math.sin(now / 220) * 3;
+    ctx.fillStyle = factionColor;
+    ctx.beginPath();
+    ctx.moveTo(x + 2, y - 52 - level * 3);
+    ctx.lineTo(x + 20, y - 47 - level * 3 + wave);
+    ctx.lineTo(x + 2, y - 41 - level * 3);
+    ctx.closePath();
+    ctx.fill();
+  } else if (id === 'sawah') {
+    // Water irrigation channels & bamboo waterwheel + thatched field hut
+    ctx.fillStyle = '#57534e';
+    ctx.fillRect(x - 36, y + 6, 72, 10);
+
+    // Thatched gubuk sawah on stone stilts
+    ctx.fillStyle = '#78350f';
+    ctx.fillRect(x - 16, y - 12, 4, 20);
+    ctx.fillRect(x + 12, y - 12, 4, 20);
+    ctx.fillStyle = '#fde68a';
+    ctx.fillRect(x - 14, y - 10, 28, 12);
+    ctx.fillStyle = '#a16207';
+    ctx.beginPath();
+    ctx.moveTo(x - 24, y - 8);
+    ctx.lineTo(x, y - 26 - level * 2);
+    ctx.lineTo(x + 24, y - 8);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = trim;
+    ctx.stroke();
+
+    // Spinning bamboo kincir air wheel
+    ctx.save();
+    ctx.translate(x + 26, y + 2);
+    ctx.rotate(now / 650);
+    ctx.strokeStyle = '#d97706';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, 0, 11, 0, Math.PI * 2);
+    ctx.stroke();
+    for (let i = 0; i < 4; i++) {
+      ctx.rotate(Math.PI / 4);
+      ctx.beginPath();
+      ctx.moveTo(-11, 0);
+      ctx.lineTo(11, 0);
+      ctx.stroke();
+    }
+    ctx.restore();
+  } else if (id === 'lumbung') {
+    // Traditional stilted flared Nusantara Lumbung granary
+    const lw = 44 + level * 4;
+    ctx.fillStyle = '#78350f';
+    ctx.fillRect(x - lw * 0.35, y + 4, 5, 16);
+    ctx.fillRect(x + lw * 0.35 - 5, y + 4, 5, 16);
+    // Timber granary body
+    ctx.fillStyle = '#b45309';
+    ctx.fillRect(x - lw * 0.38, y - 12, lw * 0.76, 18);
+    ctx.strokeStyle = '#451a03';
+    ctx.strokeRect(x - lw * 0.38, y - 12, lw * 0.76, 18);
+
+    // Iconic tall flared lumbung roof
+    ctx.fillStyle = '#854d0e';
+    ctx.beginPath();
+    ctx.moveTo(x - lw * 0.52, y - 10);
+    ctx.quadraticCurveTo(x - lw * 0.2, y - 26, x, y - 38 - level * 3);
+    ctx.quadraticCurveTo(x + lw * 0.2, y - 26, x + lw * 0.52, y - 10);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = trim;
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+
+    // Rice sacks outside
+    ctx.fillStyle = '#fef3c7';
+    ctx.beginPath();
+    ctx.arc(x - 18, y + 16, 5, 0, Math.PI * 2);
+    ctx.arc(x - 10, y + 17, 5, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (id === 'jati') {
+    // Timber sawmill shed & stacked teak logs
+    ctx.fillStyle = '#78350f';
+    ctx.fillRect(x - 28, y - 12, 34, 24);
+    drawJogloRoof(ctx, x - 11, y - 10, 44, 18, '#713f12', '#a16207', trim);
+
+    // Stacked teak logs with light ring ends
+    for (let row = 0; row < 2; row++) {
+      for (let col = 0; col < 3 - row; col++) {
+        const lx = x + 16 + col * 9 + row * 4;
+        const ly = y + 12 - row * 8;
+        ctx.fillStyle = '#7c2d12';
+        ctx.fillRect(lx, ly - 4, 14, 7);
+        ctx.fillStyle = '#fde68a';
+        ctx.beginPath();
+        ctx.arc(lx, ly, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  } else if (id === 'pandai_besi') {
+    // Stone hearth forge + glowing embers + chimney + rising smoke
+    ctx.fillStyle = '#475569';
+    ctx.fillRect(x - 24, y - 10, 48, 24);
+    ctx.fillStyle = '#334155';
+    ctx.fillRect(x + 8, y - 28, 12, 22);
+    drawJogloRoof(ctx, x - 4, y - 8, 52, 18, '#3f3f46', '#52525b', '#cbd5e1');
+
+    // Glowing furnace arch
+    const flicker = 0.7 + Math.sin(now / 90) * 0.25;
+    ctx.fillStyle = `rgba(249, 115, 22, ${flicker})`;
+    ctx.beginPath();
+    ctx.arc(x - 8, y + 10, 8, Math.PI, 0);
+    ctx.fill();
+
+    // Smoke puffs
+    for (let s = 0; s < 3; s++) {
+      const t = ((now / 45 + s * 11) % 32);
+      ctx.fillStyle = `rgba(226, 232, 240, ${Math.max(0, 0.45 - t / 70)})`;
+      ctx.beginPath();
+      ctx.arc(x + 14 + s * 2, y - 30 - t, 4 + t * 0.16, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (id === 'pasar') {
+    // Two colorful Nusantara spice market pavilions
+    const stalls = [
+      { dx: -16, dy: 2, awning: '#dc2626' },
+      { dx: 16, dy: 6, awning: '#d97706' },
+    ];
+    for (const st of stalls) {
+      ctx.fillStyle = '#78350f';
+      ctx.fillRect(x + st.dx - 13, y + st.dy - 10, 26, 18);
+      ctx.fillStyle = st.awning;
+      ctx.beginPath();
+      ctx.moveTo(x + st.dx - 17, y + st.dy - 8);
+      ctx.lineTo(x + st.dx, y + st.dy - 22 - level * 1.5);
+      ctx.lineTo(x + st.dx + 17, y + st.dy - 8);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#fef3c7';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+    }
+    // Spice baskets
+    ctx.fillStyle = '#fde047';
+    ctx.beginPath();
+    ctx.arc(x - 2, y + 16, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#16a34a';
+    ctx.beginPath();
+    ctx.arc(x + 6, y + 17, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (id === 'pelabuhan') {
+    // Timber pier extending toward the turquoise bay + moored Pinisi/Jung sailboat
+    ctx.fillStyle = '#78350f';
+    ctx.fillRect(x - 24, y - 2, 64, 14);
+    ctx.fillStyle = '#b45309';
+    ctx.fillRect(x - 24, y - 2, 64, 4);
+    for (let px = -20; px <= 34; px += 18) {
+      ctx.fillStyle = '#451a03';
+      ctx.fillRect(x + px, y + 10, 4, 10);
+    }
+    // Harbor master warehouse on shore
+    ctx.fillStyle = '#e7d5b5';
+    ctx.fillRect(x - 32, y - 16, 26, 16);
+    drawJogloRoof(ctx, x - 19, y - 15, 34, 15, roofDark, roofLight, trim);
+
+    // Moored Nusantara sailboat gently bobbing
+    const bob = Math.sin(now / 420) * 3.5;
+    ctx.save();
+    ctx.translate(x + 48, y + 16 + bob);
+    ctx.fillStyle = '#5c2d12';
+    ctx.beginPath();
+    ctx.moveTo(-24, 0);
+    ctx.lineTo(24, 0);
+    ctx.lineTo(15, 10);
+    ctx.lineTo(-15, 10);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = factionColor;
+    ctx.beginPath();
+    ctx.moveTo(-2, -32);
+    ctx.lineTo(20, -4);
+    ctx.lineTo(-2, -4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#fef3c7';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.restore();
+  } else if (id === 'barak') {
+    // Training pavilion + palisade courtyard + faction shields
+    ctx.strokeStyle = '#78350f';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(x - 30, y - 6, 60, 24);
+    ctx.fillStyle = '#d6b88d';
+    ctx.fillRect(x - 22, y - 14, 44, 20);
+    drawJogloRoof(ctx, x, y - 13, 54, 22 + level * 2, '#991b1b', '#b91c1c', trim);
+    // Shield emblem
+    ctx.fillStyle = factionColor;
+    ctx.beginPath();
+    ctx.arc(x, y - 2, 6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#fde68a';
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+  } else if (id === 'benteng') {
+    // Stone & timber fortified watchtower with palisade wings
+    ctx.fillStyle = '#64748b';
+    ctx.fillRect(x - 34, y + 2, 68, 16);
+    ctx.fillStyle = level >= 3 ? '#94a3b8' : '#78716c';
+    ctx.fillRect(x - 16, y - 24 - level * 2, 32, 36 + level * 2);
+    ctx.strokeStyle = '#334155';
+    ctx.lineWidth = 1.6;
+    ctx.strokeRect(x - 16, y - 24 - level * 2, 32, 36 + level * 2);
+
+    // Watchtower timber roof
+    drawJogloRoof(ctx, x, y - 23 - level * 2, 42, 18, roofDark, roofLight, trim);
+
+    // Brazier flame on tower
+    const fGlow = 0.75 + Math.sin(now / 110) * 0.25;
+    ctx.fillStyle = `rgba(251, 146, 60, ${fGlow})`;
+    ctx.beginPath();
+    ctx.arc(x + 22, y - 2, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
 
 export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
   state,
@@ -64,6 +410,9 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const bgImgRef = useRef<HTMLImageElement | null>(null);
+  const bgLoadedRef = useRef<boolean>(false);
+
   const [selectedBuildingId, setSelectedBuildingId] = useState<VillageBuildingId | null>('pendopo');
   const [hoveredId, setHoveredId] = useState<VillageBuildingId | null>(null);
 
@@ -76,10 +425,20 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
 
   const transformRef = useRef({ scale: 1, offsetX: 0, offsetY: 0 });
 
+  // Preload painterly Nusantara terrain image
+  useEffect(() => {
+    const img = new Image();
+    img.src = '/assets/village-bg.jpg';
+    img.onload = () => {
+      bgImgRef.current = img;
+      bgLoadedRef.current = true;
+    };
+  }, []);
+
   useEffect(() => {
     let rafId = 0;
 
-    // Animated tiny villagers walking between village buildings
+    // Animated tiny villagers walking along footpaths between plots
     const walkers = [
       { from: 0, to: 7, t: 0.2, speed: 0.14, shirt: '#fef08a' },
       { from: 6, to: 5, t: 0.65, speed: 0.11, shirt: '#93c5fd' },
@@ -88,19 +447,10 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
       { from: 0, to: 2, t: 0.1, speed: 0.16, shirt: '#fdba74' },
     ];
 
-    const trees: [number, number, number][] = [
-      [110, 120, 18],
-      [155, 165, 16],
-      [95, 245, 20],
-      [135, 360, 17],
-      [215, 130, 19],
-      [485, 125, 16],
-      [675, 118, 18],
-      [940, 135, 19],
-      [1045, 195, 21],
-      [995, 295, 17],
-      [120, 610, 18],
-      [420, 620, 16],
+    const birds = [
+      { x: 180, y: 95, speed: 0.35, phase: 0 },
+      { x: 162, y: 112, speed: 0.35, phase: 1.4 },
+      { x: 640, y: 80, speed: 0.28, phase: 2.3 },
     ];
 
     const render = (now: number) => {
@@ -123,8 +473,8 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
 
-      // Cover/contain hybrid so full village fits nicely with generous green surroundings
-      const scale = Math.min(rect.width / VILLAGE_VW, rect.height / VILLAGE_VH);
+      // Full-bleed cover scaling keeps central village 100% framed without borders
+      const scale = Math.max(rect.width / VILLAGE_VW, rect.height / VILLAGE_VH);
       const offsetX = (rect.width - VILLAGE_VW * scale) / 2;
       const offsetY = (rect.height - VILLAGE_VH * scale) / 2;
       transformRef.current = { scale, offsetX, offsetY };
@@ -132,188 +482,72 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
       const s = stateRef.current;
       const def = FACTIONS_BY_ID[s.playerFactionId];
       const homeDisaster = s.activeDisasters.find((d) => d.nodeId === s.playerVillage.homeNodeId);
+      const isNight = s.hour >= 19 || s.hour < 6;
 
       ctx.save();
       ctx.scale(dpr, dpr);
 
-      // Outer backdrop matching emerald lawn
-      ctx.fillStyle = '#0d3629';
-      ctx.fillRect(0, 0, rect.width, rect.height);
-
       ctx.translate(offsetX, offsetY);
       ctx.scale(scale, scale);
 
-      // 1. Lush Village Ground
-      const groundGrad = ctx.createLinearGradient(0, 0, VILLAGE_VW, VILLAGE_VH);
-      groundGrad.addColorStop(0, '#1d5c40');
-      groundGrad.addColorStop(0.55, '#256c47');
-      groundGrad.addColorStop(1, '#2b6a48');
-      ctx.fillStyle = groundGrad;
-      ctx.fillRect(0, 0, VILLAGE_VW, VILLAGE_VH);
+      // 1. Paint lush Nusantara terrain backdrop (image or graceful emerald fallback)
+      if (bgLoadedRef.current && bgImgRef.current) {
+        ctx.drawImage(bgImgRef.current, 0, 0, VILLAGE_VW, VILLAGE_VH);
+      } else {
+        const groundGrad = ctx.createLinearGradient(0, 0, VILLAGE_VW, VILLAGE_VH);
+        groundGrad.addColorStop(0, '#1d5c40');
+        groundGrad.addColorStop(1, '#256c47');
+        ctx.fillStyle = groundGrad;
+        ctx.fillRect(0, 0, VILLAGE_VW, VILLAGE_VH);
+      }
 
-      // Soft hill contours
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.03)';
-      ctx.beginPath();
-      ctx.ellipse(320, 140, 290, 120, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.beginPath();
-      ctx.ellipse(620, 290, 240, 130, 0, 0, Math.PI * 2);
-      ctx.fill();
-
-      // 2. Coastal Sea (Bottom-Right) & Winding River
+      // 2. Subtle animated river & cove wave sparkles
       ctx.save();
-      ctx.beginPath();
-      ctx.moveTo(810, 700);
-      ctx.quadraticCurveTo(905, 575, 1020, 495);
-      ctx.quadraticCurveTo(1110, 445, 1200, 430);
-      ctx.lineTo(1200, 700);
-      ctx.closePath();
-      const seaGrad = ctx.createLinearGradient(850, 450, 1200, 700);
-      seaGrad.addColorStop(0, '#0e7490');
-      seaGrad.addColorStop(1, '#083344');
-      ctx.fillStyle = seaGrad;
-      ctx.fill();
-
-      // Sandy shoreline
-      ctx.strokeStyle = '#d6b87c';
-      ctx.lineWidth = 10;
-      ctx.beginPath();
-      ctx.moveTo(810, 700);
-      ctx.quadraticCurveTo(905, 575, 1020, 495);
-      ctx.quadraticCurveTo(1110, 445, 1200, 430);
-      ctx.stroke();
-
-      // Winding River feeding into the bay
-      ctx.strokeStyle = '#0ea5e9';
-      ctx.lineWidth = 28;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(760, 0);
-      ctx.quadraticCurveTo(690, 165, 835, 310);
-      ctx.quadraticCurveTo(940, 415, 920, 560);
-      ctx.stroke();
-
-      ctx.strokeStyle = 'rgba(186, 230, 253, 0.4)';
-      ctx.lineWidth = 8;
-      ctx.beginPath();
-      ctx.moveTo(760, 0);
-      ctx.quadraticCurveTo(690, 165, 835, 310);
-      ctx.quadraticCurveTo(940, 415, 920, 560);
-      ctx.stroke();
-      ctx.restore();
-
-      // 3. Terraced Rice Paddies background behind Sawah
-      ctx.save();
-      for (let i = 0; i < 4; i++) {
-        ctx.fillStyle = i % 2 === 0 ? '#4d7c0f' : '#65a30d';
-        ctx.strokeStyle = '#a3e635';
-        ctx.lineWidth = 1.5;
+      for (let i = 0; i < 6; i++) {
+        const phase = (now / 900 + i * 0.7) % 1;
+        const wx = 820 + i * 38;
+        const wy = 510 + (i % 3) * 36;
+        ctx.strokeStyle = `rgba(224, 242, 254, ${0.42 * (1 - phase)})`;
+        ctx.lineWidth = 1.6;
         ctx.beginPath();
-        ctx.roundRect(145 + i * 10, 468 + i * 24, 215 - i * 18, 20, 8);
-        ctx.fill();
+        ctx.arc(wx, wy, 6 + phase * 14, 0.2, Math.PI - 0.2);
         ctx.stroke();
       }
       ctx.restore();
 
-      // 4. Dirt Footpaths connecting village plots
-      ctx.save();
-      ctx.strokeStyle = '#b08956';
-      ctx.lineWidth = 16;
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      const pathPairs: [number, number][] = [
-        [0, 1],
-        [0, 2],
-        [0, 3],
-        [0, 4],
-        [0, 5],
-        [0, 7],
-        [3, 6],
-        [4, 6],
-        [4, 7],
-        [5, 7],
-        [7, 8],
-      ];
-      for (const [ia, ib] of pathPairs) {
-        const a = PLOTS[ia];
-        const b = PLOTS[ib];
-        ctx.beginPath();
-        ctx.moveTo(a.x, a.y + 18);
-        ctx.lineTo(b.x, b.y + 18);
-        ctx.stroke();
-      }
-      ctx.restore();
-
-      // Wooden bridge where path crosses river (approx 835, 360)
-      ctx.fillStyle = '#78350f';
-      ctx.fillRect(808, 330, 52, 18);
-      ctx.strokeStyle = '#d97706';
-      ctx.lineWidth = 2;
-      ctx.strokeRect(808, 330, 52, 18);
-
-      // Bobbing Nusantara Perahu near Pelabuhan
-      const bob = Math.sin(now / 450) * 4;
-      ctx.save();
-      ctx.translate(1045, 580 + bob);
-      ctx.fillStyle = '#7c2d12';
-      ctx.beginPath();
-      ctx.moveTo(-28, 0);
-      ctx.lineTo(28, 0);
-      ctx.lineTo(18, 12);
-      ctx.lineTo(-18, 12);
-      ctx.closePath();
-      ctx.fill();
-      // Sail in faction color
-      ctx.fillStyle = def.color;
-      ctx.beginPath();
-      ctx.moveTo(0, -34);
-      ctx.lineTo(22, -6);
-      ctx.lineTo(0, -6);
-      ctx.closePath();
-      ctx.fill();
-      ctx.restore();
-
-      // 5. Perimeter trees
-      for (const [tx, ty, tr] of trees) {
-        ctx.fillStyle = 'rgba(0,0,0,0.22)';
-        ctx.beginPath();
-        ctx.ellipse(tx + 3, ty + tr * 0.7, tr * 0.9, tr * 0.4, 0, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.fillStyle = '#14532d';
-        ctx.beginPath();
-        ctx.arc(tx, ty, tr, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = '#166534';
-        ctx.beginPath();
-        ctx.arc(tx - 4, ty - 4, tr * 0.72, 0, Math.PI * 2);
-        ctx.fill();
-      }
-
-      // 6. Animated tiny villagers walking along paths
+      // 3. Animated villagers walking along village footpaths
       for (const w of walkers) {
-        w.t = (w.t + 0.0025 * w.speed * 10) % 1;
+        w.t = (w.t + 0.0022 * w.speed * 10) % 1;
         const pa = PLOTS[w.from];
         const pb = PLOTS[w.to];
         const ping = w.t <= 0.5 ? w.t * 2 : (1 - w.t) * 2;
         const vx = pa.x + (pb.x - pa.x) * ping;
         const vy = pa.y + 18 + (pb.y - pa.y) * ping;
 
-        ctx.fillStyle = 'rgba(0,0,0,0.3)';
+        ctx.fillStyle = 'rgba(0,0,0,0.35)';
         ctx.beginPath();
         ctx.ellipse(vx, vy + 5, 4, 2, 0, 0, Math.PI * 2);
         ctx.fill();
         ctx.fillStyle = w.shirt;
         ctx.beginPath();
-        ctx.arc(vx, vy, 3.8, 0, Math.PI * 2);
+        ctx.arc(vx, vy, 3.6, 0, Math.PI * 2);
         ctx.fill();
         ctx.fillStyle = '#fde68a';
         ctx.beginPath();
-        ctx.arc(vx, vy - 4.5, 2.4, 0, Math.PI * 2);
+        ctx.arc(vx, vy - 4.2, 2.3, 0, Math.PI * 2);
         ctx.fill();
       }
 
-      // 7. Render the 9 Village Building Plots
+      // 4. WIB Day/Night ambient tint (applied gently BEFORE bright UI bubbles/badges)
+      if (isNight) {
+        ctx.fillStyle = 'rgba(10, 24, 48, 0.28)';
+        ctx.fillRect(0, 0, VILLAGE_VW, VILLAGE_VH);
+      } else if (s.hour >= 16 && s.hour < 19) {
+        ctx.fillStyle = 'rgba(234, 88, 12, 0.09)';
+        ctx.fillRect(0, 0, VILLAGE_VW, VILLAGE_VH);
+      }
+
+      // 5. Render the 9 Village Building Plots in Realistic 2.5D Isometric Architecture
       const bounce = Math.sin(now / 260) * 4;
       for (const plot of PLOTS) {
         const bState = s.playerVillage.buildings[plot.id];
@@ -324,110 +558,43 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
 
         ctx.save();
 
-        // Plot ground pad
-        ctx.beginPath();
-        ctx.ellipse(plot.x, plot.y + 22, 56, 28, 0, 0, Math.PI * 2);
-        ctx.fillStyle = lvl === 0 ? 'rgba(120, 95, 58, 0.5)' : 'rgba(20, 42, 33, 0.55)';
-        ctx.fill();
+        // Subtle selection/hover ring beneath building
         if (isSel || isHov) {
-          ctx.strokeStyle = isSel ? '#f2cf7e' : 'rgba(242, 207, 126, 0.65)';
-          ctx.lineWidth = isSel ? 3.5 : 2;
-          ctx.stroke();
-        } else {
-          ctx.strokeStyle = 'rgba(212, 168, 83, 0.35)';
-          ctx.lineWidth = 1.4;
-          ctx.stroke();
-        }
-
-        if (lvl === 0) {
-          // Unbuilt staked construction plot
-          ctx.strokeStyle = '#d4a853';
-          ctx.setLineDash([5, 4]);
-          ctx.lineWidth = 2;
-          ctx.strokeRect(plot.x - 28, plot.y - 16, 56, 36);
-          ctx.setLineDash([]);
-          ctx.fillStyle = '#fde68a';
-          ctx.font = '700 11px "Plus Jakarta Sans", sans-serif';
-          ctx.textAlign = 'center';
-          ctx.fillText(`+ Bangun`, plot.x, plot.y + 5);
-        } else {
-          // Architectural Nusantara building scaled by level
-          const w = 52 + lvl * 6;
-          const h = 28 + lvl * 4;
-          const roofColor =
-            lvl >= 4 ? '#b45309' : lvl >= 2 ? '#9a3412' : '#78350f';
-          const trimColor = lvl >= 4 ? '#fde047' : '#d4a853';
-
-          // Walls
-          ctx.fillStyle = lvl >= 3 ? '#f3e3c3' : '#d6b88d';
-          ctx.fillRect(plot.x - w / 2, plot.y - h / 2 + 8, w, h - 6);
-          ctx.strokeStyle = '#451a03';
-          ctx.lineWidth = 1.8;
-          ctx.strokeRect(plot.x - w / 2, plot.y - h / 2 + 8, w, h - 6);
-
-          // Nusantara Joglo / Tiered Roof
-          ctx.fillStyle = roofColor;
           ctx.beginPath();
-          ctx.moveTo(plot.x - w / 2 - 10, plot.y - h / 2 + 12);
-          ctx.lineTo(plot.x, plot.y - h / 2 - 16 - lvl * 3);
-          ctx.lineTo(plot.x + w / 2 + 10, plot.y - h / 2 + 12);
-          ctx.closePath();
-          ctx.fill();
-          ctx.strokeStyle = trimColor;
-          ctx.lineWidth = 2;
+          ctx.ellipse(plot.x, plot.y + 18, 52, 24, 0, 0, Math.PI * 2);
+          ctx.strokeStyle = isSel ? '#fde047' : 'rgba(253, 224, 71, 0.7)';
+          ctx.lineWidth = isSel ? 3 : 2;
           ctx.stroke();
-
-          // Second royal tier roof for Pendopo or Lv.3+
-          if (plot.id === 'pendopo' || lvl >= 3) {
-            ctx.fillStyle = def.color;
-            ctx.beginPath();
-            ctx.moveTo(plot.x - 18, plot.y - h / 2 - 4);
-            ctx.lineTo(plot.x, plot.y - h / 2 - 24 - lvl * 3);
-            ctx.lineTo(plot.x + 18, plot.y - h / 2 - 4);
-            ctx.closePath();
-            ctx.fill();
-            ctx.strokeStyle = '#fef08a';
-            ctx.lineWidth = 1.6;
-            ctx.stroke();
-          }
-
-          // Forge smoke if Pandai Besi is active
-          if (plot.id === 'pandai_besi') {
-            const smokeY = (now / 40) % 24;
-            ctx.fillStyle = `rgba(226, 232, 240, ${0.45 - smokeY / 60})`;
-            ctx.beginPath();
-            ctx.arc(plot.x + 16, plot.y - 26 - smokeY, 5 + smokeY * 0.18, 0, Math.PI * 2);
-            ctx.fill();
-          }
-
-          // Building icon on facade
-          ctx.font = '18px sans-serif';
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(meta.icon, plot.x, plot.y + 8);
+          ctx.fillStyle = 'rgba(253, 224, 71, 0.12)';
+          ctx.fill();
         }
 
-        // Building Title + Level Pill
+        drawNusantaraBuilding(ctx, plot.id, plot.x, plot.y, lvl, def.color, now, isNight);
+
+        // Clean Rounded Label Pill below plot
         const label = `${meta.name.split(' ')[0]} Lv.${lvl}`;
         ctx.font = '700 11px "Plus Jakarta Sans", sans-serif';
         const tw = ctx.measureText(label).width;
-        ctx.fillStyle = 'rgba(7, 25, 22, 0.88)';
+        ctx.fillStyle = 'rgba(8, 25, 21, 0.88)';
         ctx.beginPath();
-        ctx.roundRect(plot.x - tw / 2 - 8, plot.y + 32, tw + 16, 18, 99);
+        ctx.roundRect(plot.x - tw / 2 - 8, plot.y + 28, tw + 16, 18, 99);
         ctx.fill();
-        ctx.strokeStyle = lvl > 0 ? 'rgba(212, 168, 83, 0.5)' : 'rgba(255,255,255,0.2)';
-        ctx.lineWidth = 1;
+        ctx.strokeStyle = isSel ? '#fde047' : lvl > 0 ? 'rgba(212, 168, 83, 0.55)' : 'rgba(255,255,255,0.25)';
+        ctx.lineWidth = 1.2;
         ctx.stroke();
         ctx.fillStyle = lvl > 0 ? '#fef3c7' : '#cbd5e1';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(label, plot.x, plot.y + 41);
+        ctx.fillText(label, plot.x, plot.y + 37);
 
         // Floating Harvest Bubble when ready
         if (bState.pendingHarvest >= 1 && meta.harvestResource) {
           const amt = Math.floor(bState.pendingHarvest);
           const bx = plot.x;
-          const by = plot.y - 42 + bounce;
+          const by = plot.y - 44 + bounce;
+          ctx.save();
+          ctx.shadowColor = 'rgba(0,0,0,0.4)';
+          ctx.shadowBlur = 8;
           ctx.fillStyle = '#fef3c7';
           ctx.strokeStyle = '#b45309';
           ctx.lineWidth = 2;
@@ -435,17 +602,34 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
           ctx.roundRect(bx - 30, by - 13, 60, 24, 12);
           ctx.fill();
           ctx.stroke();
+          ctx.restore();
+
           ctx.fillStyle = '#451a03';
           ctx.font = '800 11px "Plus Jakarta Sans", sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
           ctx.fillText(`${meta.icon} +${amt}`, bx, by - 1);
         }
 
         ctx.restore();
       }
 
+      // 6. Flying tropical birds & soft sunlight vignette
+      ctx.strokeStyle = isNight ? 'rgba(203, 213, 225, 0.3)' : 'rgba(255, 255, 255, 0.55)';
+      ctx.lineWidth = 1.5;
+      for (const b of birds) {
+        b.x = (b.x + b.speed) % (VILLAGE_VW + 80);
+        const flap = Math.sin(now / 180 + b.phase) * 3;
+        ctx.beginPath();
+        ctx.moveTo(b.x - 6, b.y + flap);
+        ctx.quadraticCurveTo(b.x - 2, b.y - 3, b.x, b.y);
+        ctx.quadraticCurveTo(b.x + 2, b.y - 3, b.x + 6, b.y + flap);
+        ctx.stroke();
+      }
+
       // Disaster atmospheric tint over village if home node hit
       if (homeDisaster) {
-        ctx.fillStyle = 'rgba(234, 88, 12, 0.14)';
+        ctx.fillStyle = 'rgba(234, 88, 12, 0.16)';
         ctx.fillRect(0, 0, VILLAGE_VW, VILLAGE_VH);
       }
 
@@ -466,7 +650,7 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
     const vy = (clientY - rect.top - offsetY) / scale;
 
     for (const p of PLOTS) {
-      if (Math.hypot(p.x - vx, p.y - vy) <= 58) return p;
+      if (Math.hypot(p.x - vx, p.y - vy) <= 56) return p;
     }
     return null;
   };

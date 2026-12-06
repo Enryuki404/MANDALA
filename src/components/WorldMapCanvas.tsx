@@ -161,11 +161,18 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
       ctx.save();
       ctx.scale(dpr, dpr);
 
-      // 1. Ocean backdrop
-      const oceanGrad = ctx.createLinearGradient(0, 0, 0, rect.height);
-      oceanGrad.addColorStop(0, '#07221e');
-      oceanGrad.addColorStop(0.55, '#0b332d');
-      oceanGrad.addColorStop(1, '#061a17');
+      // 1. Ocean backdrop (rich antique turquoise-to-abyssal navy)
+      const oceanGrad = ctx.createRadialGradient(
+        rect.width * 0.5,
+        rect.height * 0.45,
+        80,
+        rect.width * 0.5,
+        rect.height * 0.5,
+        Math.max(rect.width, rect.height) * 0.85,
+      );
+      oceanGrad.addColorStop(0, '#0f4742');
+      oceanGrad.addColorStop(0.55, '#09302c');
+      oceanGrad.addColorStop(1, '#041715');
       ctx.fillStyle = oceanGrad;
       ctx.fillRect(0, 0, rect.width, rect.height);
 
@@ -173,7 +180,7 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
       ctx.translate(cam.x, cam.y);
       ctx.scale(cam.zoom, cam.zoom);
 
-      // 2. Cartographic grid lines
+      // 2. Cartographic graticule & portolan rhumb lines
       ctx.strokeStyle = 'rgba(212, 168, 83, 0.08)';
       ctx.lineWidth = 1;
       for (let gx = 0; gx <= WORLD_WIDTH; gx += 150) {
@@ -189,10 +196,66 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
         ctx.stroke();
       }
 
-      // World outer frame
-      ctx.strokeStyle = 'rgba(212, 168, 83, 0.32)';
-      ctx.lineWidth = 3;
-      ctx.strokeRect(12, 12, WORLD_WIDTH - 24, WORLD_HEIGHT - 24);
+      // Rhumb lines radiating from Compass Rose center (1655, 705)
+      ctx.save();
+      ctx.strokeStyle = 'rgba(212, 168, 83, 0.07)';
+      ctx.lineWidth = 1;
+      for (let a = 0; a < 16; a++) {
+        const ang = (a * Math.PI) / 8;
+        ctx.beginPath();
+        ctx.moveTo(1655, 705);
+        ctx.lineTo(1655 + Math.cos(ang) * 1900, 705 + Math.sin(ang) * 1900);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      // Ornate Antique Compass Rose (bottom-right ocean)
+      ctx.save();
+      ctx.translate(1655, 705);
+      ctx.strokeStyle = 'rgba(212, 168, 83, 0.35)';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(0, 0, 56, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(0, 0, 48, 0, Math.PI * 2);
+      ctx.stroke();
+      for (let i = 0; i < 8; i++) {
+        ctx.save();
+        ctx.rotate((i * Math.PI) / 4);
+        const longArm = i % 2 === 0 ? 52 : 34;
+        ctx.fillStyle = i % 2 === 0 ? 'rgba(212, 168, 83, 0.32)' : 'rgba(212, 168, 83, 0.16)';
+        ctx.beginPath();
+        ctx.moveTo(0, -longArm);
+        ctx.lineTo(7, 0);
+        ctx.lineTo(0, 0);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = 'rgba(139, 92, 42, 0.32)';
+        ctx.beginPath();
+        ctx.moveTo(0, -longArm);
+        ctx.lineTo(-7, 0);
+        ctx.lineTo(0, 0);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+      ctx.fillStyle = 'rgba(242, 207, 126, 0.55)';
+      ctx.font = '700 11px Cinzel, serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('U', 0, -63);
+      ctx.fillText('S', 0, 72);
+      ctx.fillText('T', 67, 4);
+      ctx.fillText('B', -67, 4);
+      ctx.restore();
+
+      // Double antique cartography outer frame
+      ctx.strokeStyle = 'rgba(212, 168, 83, 0.38)';
+      ctx.lineWidth = 4;
+      ctx.strokeRect(10, 10, WORLD_WIDTH - 20, WORLD_HEIGHT - 20);
+      ctx.strokeStyle = 'rgba(212, 168, 83, 0.2)';
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(18, 18, WORLD_WIDTH - 36, WORLD_HEIGHT - 36);
 
       // 3. Animated Angin Muson streaks across the sea
       const windDir = s.muson === 'barat' ? 1 : -1;
@@ -208,40 +271,100 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
         ctx.stroke();
       }
 
-      // 4. Island Polygons
-      for (const island of ISLAND_POLYGONS) {
-        ctx.save();
+      // 4. Island Polygons with bathymetry reef glow, sandy rim & relief ridges
+      const traceIslandPath = (pts: [number, number][]) => {
         ctx.beginPath();
-        island.points.forEach(([px, py], i) => {
+        pts.forEach(([px, py], i) => {
           if (i === 0) ctx.moveTo(px, py);
           else ctx.lineTo(px, py);
         });
         ctx.closePath();
+      };
 
-        // Coastal glow
-        ctx.shadowColor = 'rgba(16, 185, 129, 0.14)';
-        ctx.shadowBlur = 18;
+      // Shallow turquoise coastal shelves first
+      for (const island of ISLAND_POLYGONS) {
+        ctx.save();
+        traceIslandPath(island.points);
+        ctx.strokeStyle = 'rgba(45, 212, 191, 0.16)';
+        ctx.lineWidth = 22;
+        ctx.lineJoin = 'round';
+        ctx.stroke();
+        ctx.strokeStyle = 'rgba(94, 234, 212, 0.14)';
+        ctx.lineWidth = 10;
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Island interiors + clipped elevation shading
+      const peaks: [number, number, number][] = [
+        [175, 220, 16], [235, 310, 18], [315, 395, 16], // Bukit Barisan Sumatra
+        [555, 585, 13], [670, 585, 15], [755, 592, 14], // Jawa volcanic spine
+        [710, 290, 22], [790, 235, 20], // Kalimantan Muller/Schwaner
+        [1005, 345, 15], [1005, 450, 14], // Sulawesi ridges
+        [1495, 415, 20], [1585, 450, 22], // Papua Jayawijaya
+      ];
+
+      for (const island of ISLAND_POLYGONS) {
+        ctx.save();
+        traceIslandPath(island.points);
+
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
+        ctx.shadowBlur = 14;
+        ctx.shadowOffsetY = 4;
+
         const landGrad = ctx.createLinearGradient(0, 80, 0, 700);
-        landGrad.addColorStop(0, '#1c4d3e');
-        landGrad.addColorStop(1, '#14382d');
+        landGrad.addColorStop(0, '#2c6b4d');
+        landGrad.addColorStop(0.55, '#20543b');
+        landGrad.addColorStop(1, '#18422f');
         ctx.fillStyle = landGrad;
         ctx.fill();
 
         ctx.shadowBlur = 0;
-        ctx.strokeStyle = 'rgba(212, 168, 83, 0.55)';
-        ctx.lineWidth = 2;
+        ctx.shadowOffsetY = 0;
+
+        // Clip inside island to paint forest patches & mountain ridges
+        ctx.save();
+        ctx.clip();
+        for (const [mx, my, ms] of peaks) {
+          // Sunlit mountain cone + shadow side
+          ctx.fillStyle = 'rgba(139, 115, 75, 0.35)';
+          ctx.beginPath();
+          ctx.moveTo(mx - ms, my + ms * 0.55);
+          ctx.lineTo(mx, my - ms * 0.75);
+          ctx.lineTo(mx, my + ms * 0.55);
+          ctx.closePath();
+          ctx.fill();
+
+          ctx.fillStyle = 'rgba(15, 36, 26, 0.42)';
+          ctx.beginPath();
+          ctx.moveTo(mx, my - ms * 0.75);
+          ctx.lineTo(mx + ms, my + ms * 0.55);
+          ctx.lineTo(mx, my + ms * 0.55);
+          ctx.closePath();
+          ctx.fill();
+        }
+        ctx.restore();
+
+        // Warm sandy coastline + antique ink border
+        ctx.strokeStyle = 'rgba(222, 189, 126, 0.72)';
+        ctx.lineWidth = 3;
+        ctx.lineJoin = 'round';
+        ctx.stroke();
+        ctx.strokeStyle = 'rgba(56, 36, 16, 0.6)';
+        ctx.lineWidth = 1;
         ctx.stroke();
         ctx.restore();
       }
 
       // Subtle archipelago water labels
-      ctx.fillStyle = 'rgba(244, 234, 213, 0.14)';
-      ctx.font = '700 18px Cinzel, serif';
+      ctx.fillStyle = 'rgba(244, 234, 213, 0.17)';
+      ctx.font = '700 17px Cinzel, serif';
       ctx.textAlign = 'center';
       ctx.fillText('LAUT JAWA', 640, 495);
       ctx.fillText('SELAT MAKASSAR', 895, 420);
       ctx.fillText('LAUT BANDA', 1275, 520);
       ctx.fillText('SELAT MALAKA', 250, 120);
+      ctx.fillText('SAMUDRA HINDIA', 250, 665);
 
       // 5. Edges (Darat / Sungai / Laut + Supply overlay)
       for (const edge of s.edges) {
@@ -368,12 +491,38 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
           ctx.stroke();
         }
 
-        // Node circle fill
+        // Node circle fill with metallic bevel & drop shadow
+        ctx.save();
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.5)';
+        ctx.shadowBlur = 8;
+        ctx.shadowOffsetY = 3;
         ctx.beginPath();
         ctx.arc(node.x, node.y, r, 0, Math.PI * 2);
-        ctx.fillStyle = ownerDef ? ownerDef.color : '#475569';
-        ctx.fill();
-        ctx.lineWidth = node.isCapital ? 2.6 : 1.8;
+        const nodeGrad = ctx.createRadialGradient(
+          node.x - r * 0.3,
+          node.y - r * 0.35,
+          2,
+          node.x,
+          node.y,
+          r,
+        );
+        if (ownerDef) {
+          nodeGrad.addColorStop(0, '#ffffff44');
+          nodeGrad.addColorStop(0.35, ownerDef.color);
+          nodeGrad.addColorStop(1, '#091512');
+          ctx.fillStyle = ownerDef.color;
+          ctx.fill();
+          ctx.fillStyle = nodeGrad;
+          ctx.fill();
+        } else {
+          ctx.fillStyle = '#475569';
+          ctx.fill();
+        }
+        ctx.restore();
+
+        ctx.beginPath();
+        ctx.arc(node.x, node.y, r, 0, Math.PI * 2);
+        ctx.lineWidth = node.isCapital ? 2.8 : 1.8;
         ctx.strokeStyle = node.isCapital ? '#fde68a' : '#e2e8f0';
         ctx.stroke();
 
@@ -403,10 +552,15 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
           const label = node.name.split(' (')[0];
           ctx.font = node.isCapital ? '700 11px "Plus Jakarta Sans", sans-serif' : '600 10px "Plus Jakarta Sans", sans-serif';
           const tw = ctx.measureText(label).width;
-          ctx.fillStyle = 'rgba(7, 25, 22, 0.84)';
-          ctx.fillRect(node.x - tw / 2 - 4, node.y + r + 3, tw + 8, 14);
+          ctx.fillStyle = 'rgba(7, 25, 22, 0.88)';
+          ctx.beginPath();
+          ctx.roundRect(node.x - tw / 2 - 6, node.y + r + 3, tw + 12, 15, 6);
+          ctx.fill();
+          ctx.strokeStyle = node.isCapital ? 'rgba(242, 207, 126, 0.5)' : 'rgba(255,255,255,0.16)';
+          ctx.lineWidth = 1;
+          ctx.stroke();
           ctx.fillStyle = node.isCapital ? '#f2cf7e' : '#f4ead5';
-          ctx.fillText(label, node.x, node.y + r + 10);
+          ctx.fillText(label, node.x, node.y + r + 10.5);
         }
 
         // Player Vassal badge
@@ -425,7 +579,7 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
         ctx.restore();
       }
 
-      // 8. Moving Armies & Convoys
+      // 8. Moving Armies & Convoys (Ship silhouettes on sea routes, marching banners on land)
       for (const force of s.movingForces) {
         const currId = force.path[force.currentSegmentIndex];
         const nextId = force.path[force.currentSegmentIndex + 1];
@@ -433,31 +587,68 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
         const b = s.nodes[nextId];
         if (!a || !b) continue;
 
+        const segEdge = s.edges.find(
+          (e) => (e.from === currId && e.to === nextId) || (e.to === currId && e.from === nextId),
+        );
+        const isSea = segEdge?.type === 'laut' || segEdge?.type === 'sungai';
         const fx = a.x + (b.x - a.x) * force.segmentProgress;
         const fy = a.y + (b.y - a.y) * force.segmentProgress;
         const fDef = FACTIONS_BY_ID[force.factionId];
+        const dir = b.x >= a.x ? 1 : -1;
 
         ctx.save();
-        ctx.beginPath();
-        ctx.arc(fx, fy, 10, 0, Math.PI * 2);
-        ctx.fillStyle = force.kind === 'convoy' ? '#15803d' : fDef?.color ?? '#f97316';
-        ctx.fill();
-        ctx.lineWidth = 2;
-        ctx.strokeStyle = SUPPLY_COLORS[force.supplyStatus];
-        ctx.stroke();
+        if (isSea) {
+          // Drawn Nusantara Jung/Pinisi sailboat silhouette
+          ctx.save();
+          ctx.translate(fx, fy);
+          ctx.scale(dir, 1);
+          ctx.fillStyle = '#5c2d12';
+          ctx.beginPath();
+          ctx.moveTo(-13, 2);
+          ctx.lineTo(13, 2);
+          ctx.lineTo(8, 8);
+          ctx.lineTo(-9, 8);
+          ctx.closePath();
+          ctx.fill();
+          ctx.strokeStyle = SUPPLY_COLORS[force.supplyStatus];
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
 
-        ctx.fillStyle = '#ffffff';
-        ctx.font = '11px sans-serif';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(force.kind === 'convoy' ? '📦' : '⚔', fx, fy + 0.5);
+          ctx.fillStyle = force.kind === 'convoy' ? '#fef3c7' : fDef?.color ?? '#f97316';
+          ctx.beginPath();
+          ctx.moveTo(-1, -13);
+          ctx.lineTo(10, 1);
+          ctx.lineTo(-1, 1);
+          ctx.closePath();
+          ctx.fill();
+          ctx.restore();
+        } else {
+          // Shield / marching column emblem
+          ctx.beginPath();
+          ctx.arc(fx, fy, 10, 0, Math.PI * 2);
+          ctx.fillStyle = force.kind === 'convoy' ? '#15803d' : fDef?.color ?? '#f97316';
+          ctx.fill();
+          ctx.lineWidth = 2;
+          ctx.strokeStyle = SUPPLY_COLORS[force.supplyStatus];
+          ctx.stroke();
+
+          ctx.fillStyle = '#ffffff';
+          ctx.font = '11px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(force.kind === 'convoy' ? '📦' : '⚔', fx, fy + 0.5);
+        }
 
         const countLabel = force.kind === 'convoy' ? 'Konvoi' : `${totalTroops(force.troops)}`;
         ctx.font = '700 9px sans-serif';
-        ctx.fillStyle = 'rgba(0,0,0,0.75)';
-        ctx.fillRect(fx - 18, fy - 22, 36, 12);
+        ctx.fillStyle = 'rgba(0,0,0,0.8)';
+        ctx.beginPath();
+        ctx.roundRect(fx - 18, fy - 24, 36, 13, 4);
+        ctx.fill();
         ctx.fillStyle = '#fef3c7';
-        ctx.fillText(countLabel, fx, fy - 16);
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(countLabel, fx, fy - 17.5);
         ctx.restore();
       }
 
