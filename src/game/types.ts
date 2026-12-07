@@ -246,10 +246,16 @@ export type VillageBuildingId =
   | 'pasar'
   | 'pelabuhan'
   | 'barak'
-  | 'benteng';
+  | 'benteng'
+  | 'tembok'
+  | 'jalan';
 
-export interface VillageBuildingState {
-  id: VillageBuildingId;
+export interface PlacedVillageBuilding {
+  uid: string;
+  type: VillageBuildingId;
+  gx: number;
+  gy: number;
+  size: 1 | 2;
   level: number;
   pendingHarvest: number;
 }
@@ -273,7 +279,9 @@ export interface PlayerVillage {
   homeNodeId: string;
   tier: 'dusun' | 'desa' | 'kadipaten';
   role: PlayerRoleInFaction;
-  buildings: Record<VillageBuildingId, VillageBuildingState>;
+  placedBuildings: PlacedVillageBuilding[];
+  baseDefenseScore: number;
+  adjacencyBonusPct: number;
   fellowMembers: FellowVillager[];
   totalDonatedBeras: number;
 }

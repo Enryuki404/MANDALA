@@ -15,13 +15,16 @@ import {
   claimQuestReward,
   clearSavedGameState,
   createInitialState,
+  demolishVillageBuilding,
   dispatchArmy,
   donateSupplyToFaction,
   findShortestPath,
   getFactionNodes,
   harvestAllVillage,
-  harvestVillageBuilding,
+  harvestPlacedBuilding,
   loadSavedGameState,
+  moveVillageBuilding,
+  placeVillageBuilding,
   recruitTroops,
   respondUltimatum,
   saveGameState,
@@ -34,7 +37,7 @@ import {
   tradeMarketResource,
   upgradeFactionTier,
   upgradeNodeBuilding,
-  upgradeVillageBuilding,
+  upgradePlacedBuilding,
 } from './game/engine';
 import { FACTIONS_BY_ID } from './game/factions';
 import {
@@ -261,16 +264,31 @@ export function App() {
         {viewMode === 'village' ? (
           <VillageViewCanvas
             state={gameState}
-            onUpgradeBuilding={(bid) =>
-              handleActionResult(upgradeVillageBuilding(gameState, bid), playUpgrade)
+            onUpgradeBuilding={(uid) =>
+              handleActionResult(upgradePlacedBuilding(gameState, uid), playUpgrade)
             }
-            onHarvestBuilding={(bid) => {
+            onHarvestBuilding={(uid) => {
               playHarvest();
-              setGameState((s) => (s ? harvestVillageBuilding(s, bid) : s));
+              setGameState((s) => (s ? harvestPlacedBuilding(s, uid) : s));
             }}
             onHarvestAll={() => {
               playHarvest();
               setGameState((s) => (s ? harvestAllVillage(s) : s));
+            }}
+            onPlaceBuilding={(type, gx, gy) => {
+              const res = placeVillageBuilding(gameState, type, gx, gy);
+              handleActionResult(res, playUpgrade);
+              return { ok: !res.error, uid: res.uid };
+            }}
+            onMoveBuilding={(uid, gx, gy) => {
+              const res = moveVillageBuilding(gameState, uid, gx, gy);
+              handleActionResult(res, playClick);
+              return !res.error;
+            }}
+            onDemolishBuilding={(uid) => {
+              const res = demolishVillageBuilding(gameState, uid);
+              handleActionResult(res, playClick);
+              return !res.error;
             }}
             onDonateSupply={() =>
               handleActionResult(donateSupplyToFaction(gameState), playQuestClaim)

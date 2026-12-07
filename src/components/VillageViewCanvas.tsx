@@ -4,23 +4,43 @@ import {
   Award,
   Coins,
   Crown,
+  Hammer,
+  Hand,
   HandHeart,
   LocateFixed,
+  MousePointer,
   PackageCheck,
   Shield,
   Sparkles,
+  Trash2,
   Users,
   X,
 } from 'lucide-react';
-import { UNIT_COSTS, VILLAGE_BUILDING_META, totalTroops } from '../game/engine';
+import {
+  UNIT_COSTS,
+  VILLAGE_BUILDING_META,
+  VILLAGE_GRID_COLS,
+  VILLAGE_GRID_ROWS,
+  canPlaceOnVillageGrid,
+  totalTroops,
+} from '../game/engine';
 import { FACTIONS_BY_ID } from '../game/factions';
-import { GameState, MarketTradeType, UnitType, VillageBuildingId } from '../game/types';
+import {
+  GameState,
+  MarketTradeType,
+  PlacedVillageBuilding,
+  UnitType,
+  VillageBuildingId,
+} from '../game/types';
 
 interface VillageViewCanvasProps {
   state: GameState;
-  onUpgradeBuilding: (buildingId: VillageBuildingId) => void;
-  onHarvestBuilding: (buildingId: VillageBuildingId) => void;
+  onUpgradeBuilding: (uid: string) => void;
+  onHarvestBuilding: (uid: string) => void;
   onHarvestAll: () => void;
+  onPlaceBuilding: (type: VillageBuildingId, gx: number, gy: number) => { ok: boolean; uid?: string };
+  onMoveBuilding: (uid: string, gx: number, gy: number) => boolean;
+  onDemolishBuilding: (uid: string) => boolean;
   onDonateSupply: () => void;
   onTradeMarket: (tradeType: MarketTradeType) => void;
   onRecruitHome: (unit: UnitType, amount: number) => void;
@@ -30,24 +50,44 @@ interface VillageViewCanvasProps {
 const VILLAGE_VW = 1200;
 const VILLAGE_VH = 675;
 
-interface PlotPos {
-  id: VillageBuildingId;
-  x: number;
-  y: number;
+// Isometric Diamond Grid geometry centered on sunlit central Nusantara meadow
+const ORIGIN_X = 560;
+const ORIGIN_Y = 122;
+const TILE_W = 50;
+const TILE_H = 25;
+
+function gridToScreen(gx: number, gy: number): { sx: number; sy: number } {
+  return {
+    sx: ORIGIN_X + (gx - gy) * (TILE_W / 2),
+    sy: ORIGIN_Y + (gx + gy) * (TILE_H / 2),
+  };
 }
 
-// Carefully aligned with the painted meadows, terraces, woods, and sandy cove in /assets/village-bg.jpg
-const PLOTS: PlotPos[] = [
-  { id: 'pendopo', x: 545, y: 210 },
-  { id: 'benteng', x: 340, y: 170 },
-  { id: 'barak', x: 375, y: 295 },
-  { id: 'jati', x: 235, y: 340 },
-  { id: 'pandai_besi', x: 505, y: 335 },
-  { id: 'lumbung', x: 705, y: 290 },
-  { id: 'sawah', x: 265, y: 495 },
-  { id: 'pasar', x: 555, y: 445 },
-  { id: 'pelabuhan', x: 735, y: 520 },
-];
+function screenToGrid(sx: number, sy: number): { gx: number; gy: number } {
+  const dx = sx - ORIGIN_X;
+  const dy = sy - ORIGIN_Y;
+  const gx = Math.floor((dx / (TILE_W / 2) + dy / (TILE_H / 2)) / 2);
+  const gy = Math.floor((dy / (TILE_H / 2) - dx / (TILE_W / 2)) / 2);
+  return { gx, gy };
+}
+
+function traceIsoDiamond(
+  ctx: CanvasRenderingContext2D,
+  gx: number,
+  gy: number,
+  size: number,
+) {
+  const top = gridToScreen(gx, gy);
+  const right = gridToScreen(gx + size, gy);
+  const bottom = gridToScreen(gx + size, gy + size);
+  const left = gridToScreen(gx, gy + size);
+  ctx.beginPath();
+  ctx.moveTo(top.sx, top.sy);
+  ctx.lineTo(right.sx, right.sy);
+  ctx.lineTo(bottom.sx, bottom.sy);
+  ctx.lineTo(left.sx, left.sy);
+  ctx.closePath();
+}
 
 const UNIT_BUTTONS: { key: UnitType; label: string; batch: number }[] = [
   { key: 'infanteri', label: 'Infanteri (+10)', batch: 10 },
@@ -57,19 +97,34 @@ const UNIT_BUTTONS: { key: UnitType; label: string; batch: number }[] = [
   { key: 'armada', label: 'Kapal Jung (+5)', batch: 5 },
 ];
 
-const SPRITE_CELLS: Record<
-  VillageBuildingId,
-  { sx: number; sy: number; sw: number; sh: number; baseDrawSize: number; yOffset: number }
+const BUILD_CATALOG_ORDER: VillageBuildingId[] = [
+  'sawah',
+  'lumbung',
+  'jati',
+  'pandai_besi',
+  'pasar',
+  'pelabuhan',
+  'barak',
+  'benteng',
+  'tembok',
+  'jalan',
+];
+
+const SPRITE_CELLS: Partial<
+  Record<
+    VillageBuildingId,
+    { sx: number; sy: number; sw: number; sh: number; baseDrawSize: number; yOffset: number }
+  >
 > = {
-  pendopo: { sx: 0.01, sy: 0.01, sw: 0.335, sh: 0.315, baseDrawSize: 132, yOffset: -8 },
-  sawah: { sx: 0.355, sy: 0.01, sw: 0.315, sh: 0.315, baseDrawSize: 118, yOffset: -4 },
-  lumbung: { sx: 0.68, sy: 0.01, sw: 0.315, sh: 0.315, baseDrawSize: 112, yOffset: -6 },
-  jati: { sx: 0.01, sy: 0.33, sw: 0.335, sh: 0.315, baseDrawSize: 112, yOffset: -4 },
-  pandai_besi: { sx: 0.355, sy: 0.325, sw: 0.315, sh: 0.32, baseDrawSize: 118, yOffset: -8 },
-  pasar: { sx: 0.68, sy: 0.33, sw: 0.315, sh: 0.315, baseDrawSize: 114, yOffset: -4 },
-  pelabuhan: { sx: 0.01, sy: 0.65, sw: 0.335, sh: 0.34, baseDrawSize: 132, yOffset: -6 },
-  barak: { sx: 0.355, sy: 0.65, sw: 0.315, sh: 0.34, baseDrawSize: 118, yOffset: -4 },
-  benteng: { sx: 0.68, sy: 0.65, sw: 0.315, sh: 0.34, baseDrawSize: 118, yOffset: -12 },
+  pendopo: { sx: 0.01, sy: 0.01, sw: 0.335, sh: 0.315, baseDrawSize: 112, yOffset: -18 },
+  sawah: { sx: 0.355, sy: 0.01, sw: 0.315, sh: 0.315, baseDrawSize: 104, yOffset: -12 },
+  lumbung: { sx: 0.68, sy: 0.01, sw: 0.315, sh: 0.315, baseDrawSize: 98, yOffset: -16 },
+  jati: { sx: 0.01, sy: 0.33, sw: 0.335, sh: 0.315, baseDrawSize: 100, yOffset: -14 },
+  pandai_besi: { sx: 0.355, sy: 0.325, sw: 0.315, sh: 0.32, baseDrawSize: 104, yOffset: -18 },
+  pasar: { sx: 0.68, sy: 0.33, sw: 0.315, sh: 0.315, baseDrawSize: 102, yOffset: -14 },
+  pelabuhan: { sx: 0.01, sy: 0.65, sw: 0.335, sh: 0.34, baseDrawSize: 114, yOffset: -14 },
+  barak: { sx: 0.355, sy: 0.65, sw: 0.315, sh: 0.34, baseDrawSize: 104, yOffset: -14 },
+  benteng: { sx: 0.68, sy: 0.65, sw: 0.315, sh: 0.34, baseDrawSize: 68, yOffset: -20 },
 };
 
 function sliceAndChromaKeyBuildings(
@@ -82,6 +137,7 @@ function sliceAndChromaKeyBuildings(
 
   for (const id of Object.keys(SPRITE_CELLS) as VillageBuildingId[]) {
     const cell = SPRITE_CELLS[id];
+    if (!cell) continue;
     const sx = Math.floor(cell.sx * W);
     const sy = Math.floor(cell.sy * H);
     const sw = Math.max(10, Math.floor(cell.sw * W));
@@ -97,7 +153,6 @@ function sliceAndChromaKeyBuildings(
     const imgData = octx.getImageData(0, 0, sw, sh);
     const d = imgData.data;
 
-    // Flood-fill outer neutral white/near-white background without touching interior white sails/sacks
     const visited = new Uint8Array(sw * sh);
     const isBgPixel = (idx: number) => {
       const p = idx * 4;
@@ -135,14 +190,12 @@ function sliceAndChromaKeyBuildings(
       d[idx * 4 + 3] = 0;
       const x = idx % sw;
       const y = (idx - x) / sw;
-
       if (x > 0) pushSeed(x - 1, y);
       if (x < sw - 1) pushSeed(x + 1, y);
       if (y > 0) pushSeed(x, y - 1);
       if (y < sh - 1) pushSeed(x, y + 1);
     }
 
-    // Soften 1px fringe bordering transparent background & compute tight bounds
     let minX = sw;
     let minY = sh;
     let maxX = 0;
@@ -154,10 +207,7 @@ function sliceAndChromaKeyBuildings(
         const p = idx * 4;
         if (d[p + 3] === 0) continue;
 
-        const r = d[p];
-        const g = d[p + 1];
-        const b = d[p + 2];
-        const avg = (r + g + b) / 3;
+        const avg = (d[p] + d[p + 1] + d[p + 2]) / 3;
         const adjacentTransparent =
           d[((y - 1) * sw + x) * 4 + 3] === 0 ||
           d[((y + 1) * sw + x) * 4 + 3] === 0 ||
@@ -178,7 +228,6 @@ function sliceAndChromaKeyBuildings(
     }
 
     octx.putImageData(imgData, 0, 0);
-
     if (maxX > minX && maxY > minY) {
       const tw = maxX - minX + 1;
       const th = maxY - minY + 1;
@@ -191,352 +240,96 @@ function sliceAndChromaKeyBuildings(
       result[id] = off;
     }
   }
-
   return result;
 }
 
-function drawJogloRoof(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  baseColor: string,
-  highlightColor: string,
-  trimColor: string,
-) {
-  ctx.fillStyle = baseColor;
-  ctx.beginPath();
-  ctx.moveTo(x - w / 2, y);
-  ctx.lineTo(x - w * 0.22, y - h * 0.65);
-  ctx.lineTo(x + w * 0.22, y - h * 0.65);
-  ctx.lineTo(x + w / 2, y);
-  ctx.closePath();
+function drawIsoRoadTile(ctx: CanvasRenderingContext2D, gx: number, gy: number) {
+  traceIsoDiamond(ctx, gx, gy, 1);
+  ctx.fillStyle = '#c4a676';
   ctx.fill();
-
-  // Sunlit left slope highlight
-  ctx.fillStyle = highlightColor;
-  ctx.beginPath();
-  ctx.moveTo(x - w / 2, y);
-  ctx.lineTo(x - w * 0.22, y - h * 0.65);
-  ctx.lineTo(x, y - h * 0.65);
-  ctx.lineTo(x - w * 0.05, y);
-  ctx.closePath();
-  ctx.fill();
-
-  ctx.strokeStyle = trimColor;
-  ctx.lineWidth = 1.6;
-  ctx.strokeRect(x - w / 2, y - 1, w, 2);
-
-  // Upper steep pyramid cap
-  ctx.fillStyle = baseColor;
-  ctx.beginPath();
-  ctx.moveTo(x - w * 0.25, y - h * 0.65);
-  ctx.lineTo(x, y - h - 6);
-  ctx.lineTo(x + w * 0.25, y - h * 0.65);
-  ctx.closePath();
-  ctx.fill();
-  ctx.strokeStyle = trimColor;
+  ctx.strokeStyle = 'rgba(120, 82, 42, 0.55)';
+  ctx.lineWidth = 1.2;
   ctx.stroke();
+
+  const c = gridToScreen(gx + 0.5, gy + 0.5);
+  ctx.fillStyle = 'rgba(148, 118, 78, 0.55)';
+  ctx.beginPath();
+  ctx.ellipse(c.sx - 6, c.sy - 1, 5, 2.6, 0.2, 0, Math.PI * 2);
+  ctx.ellipse(c.sx + 5, c.sy + 2, 4.5, 2.2, -0.2, 0, Math.PI * 2);
+  ctx.fill();
 }
 
-function drawNusantaraBuilding(
+function drawIsoWallSegment(
   ctx: CanvasRenderingContext2D,
-  id: VillageBuildingId,
-  x: number,
-  y: number,
-  level: number,
-  factionColor: string,
-  now: number,
-  isNight: boolean,
+  b: PlacedVillageBuilding,
+  allPlaced: PlacedVillageBuilding[],
 ) {
-  // Ground ambient shadow
-  ctx.fillStyle = 'rgba(8, 20, 14, 0.36)';
+  const c = gridToScreen(b.gx + 0.5, b.gy + 0.5);
+  const h = 11 + b.level * 2.5;
+  const stoneTop = b.level >= 3 ? '#cbd5e1' : '#a8a29e';
+  const stoneLeft = b.level >= 3 ? '#94a3b8' : '#78716c';
+  const stoneRight = b.level >= 3 ? '#64748b' : '#57534e';
+
+  const hasNeighbor = (dx: number, dy: number) =>
+    allPlaced.some((o) => o.type === 'tembok' && o.gx === b.gx + dx && o.gy === b.gy + dy);
+
+  // Isometric wall pillar in tile center
+  const w = 13;
+  const d = 6.5;
+
+  // Left shaded face
+  ctx.fillStyle = stoneLeft;
   ctx.beginPath();
-  ctx.ellipse(x + 4, y + 20, 44 + level * 3, 18 + level * 1.5, 0, 0, Math.PI * 2);
+  ctx.moveTo(c.sx - w, c.sy);
+  ctx.lineTo(c.sx, c.sy + d);
+  ctx.lineTo(c.sx, c.sy + d - h);
+  ctx.lineTo(c.sx - w, c.sy - h);
+  ctx.closePath();
   ctx.fill();
+  ctx.strokeStyle = '#292524';
+  ctx.lineWidth = 1;
+  ctx.stroke();
 
-  // Warm torch/lantern glow at night or dusk
-  if (level > 0 && isNight) {
-    const glow = ctx.createRadialGradient(x, y, 4, x, y, 64);
-    glow.addColorStop(0, 'rgba(251, 191, 36, 0.36)');
-    glow.addColorStop(1, 'rgba(251, 191, 36, 0)');
-    ctx.fillStyle = glow;
-    ctx.beginPath();
-    ctx.arc(x, y, 64, 0, Math.PI * 2);
-    ctx.fill();
-  }
+  // Right shaded face
+  ctx.fillStyle = stoneRight;
+  ctx.beginPath();
+  ctx.moveTo(c.sx, c.sy + d);
+  ctx.lineTo(c.sx + w, c.sy);
+  ctx.lineTo(c.sx + w, c.sy - h);
+  ctx.lineTo(c.sx, c.sy + d - h);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
 
-  if (level === 0) {
-    // Staked construction plot with blueprint & timber
-    ctx.strokeStyle = '#d4a853';
-    ctx.setLineDash([5, 4]);
-    ctx.lineWidth = 2;
-    ctx.strokeRect(x - 28, y - 14, 56, 34);
-    ctx.setLineDash([]);
+  // Top battlement diamond
+  ctx.fillStyle = stoneTop;
+  ctx.beginPath();
+  ctx.moveTo(c.sx, c.sy - d - h);
+  ctx.lineTo(c.sx + w, c.sy - h);
+  ctx.lineTo(c.sx, c.sy + d - h);
+  ctx.lineTo(c.sx - w, c.sy - h);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
 
-    // Corner stakes
-    ctx.fillStyle = '#78350f';
-    for (const [sx, sy] of [
-      [-28, -14],
-      [28, -14],
-      [-28, 20],
-      [28, 20],
-    ]) {
-      ctx.fillRect(x + sx - 2, y + sy - 5, 4, 9);
-    }
-    ctx.fillStyle = '#fef3c7';
-    ctx.font = '700 11px "Plus Jakarta Sans", sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText('+ Bangun', x, y + 7);
-    return;
-  }
-
-  const trim = level >= 4 ? '#fde047' : '#d4a853';
-  const roofDark = level >= 3 ? '#9a3412' : '#7c2d12';
-  const roofLight = level >= 3 ? '#c2410c' : '#9a3412';
-
-  if (id === 'pendopo') {
-    // Stone Umpak stepped plinth
-    const pw = 66 + level * 6;
-    ctx.fillStyle = '#64748b';
-    ctx.fillRect(x - pw / 2, y + 10, pw, 12);
-    ctx.fillStyle = '#94a3b8';
-    ctx.fillRect(x - pw / 2 + 6, y + 4, pw - 12, 8);
-
-    // Carved teak pillars & warm lit interior
-    ctx.fillStyle = isNight ? '#f59e0b' : '#451a03';
-    ctx.fillRect(x - pw * 0.34, y - 16, pw * 0.68, 22);
-    ctx.fillStyle = '#78350f';
-    for (const px of [-0.36, -0.12, 0.12, 0.36]) {
-      ctx.fillRect(x + pw * px - 2, y - 18, 4, 24);
-    }
-
-    drawJogloRoof(ctx, x, y - 15, pw + 16, 26 + level * 3, roofDark, roofLight, trim);
-
-    // Royal pinnacle spire + waving faction banner
-    ctx.fillStyle = '#fde047';
-    ctx.fillRect(x - 2, y - 50 - level * 3, 4, 10);
-    const wave = Math.sin(now / 220) * 3;
-    ctx.fillStyle = factionColor;
-    ctx.beginPath();
-    ctx.moveTo(x + 2, y - 52 - level * 3);
-    ctx.lineTo(x + 20, y - 47 - level * 3 + wave);
-    ctx.lineTo(x + 2, y - 41 - level * 3);
-    ctx.closePath();
-    ctx.fill();
-  } else if (id === 'sawah') {
-    // Water irrigation channels & bamboo waterwheel + thatched field hut
-    ctx.fillStyle = '#57534e';
-    ctx.fillRect(x - 36, y + 6, 72, 10);
-
-    // Thatched gubuk sawah on stone stilts
-    ctx.fillStyle = '#78350f';
-    ctx.fillRect(x - 16, y - 12, 4, 20);
-    ctx.fillRect(x + 12, y - 12, 4, 20);
-    ctx.fillStyle = '#fde68a';
-    ctx.fillRect(x - 14, y - 10, 28, 12);
-    ctx.fillStyle = '#a16207';
-    ctx.beginPath();
-    ctx.moveTo(x - 24, y - 8);
-    ctx.lineTo(x, y - 26 - level * 2);
-    ctx.lineTo(x + 24, y - 8);
-    ctx.closePath();
-    ctx.fill();
-    ctx.strokeStyle = trim;
-    ctx.stroke();
-
-    // Spinning bamboo kincir air wheel
-    ctx.save();
-    ctx.translate(x + 26, y + 2);
-    ctx.rotate(now / 650);
-    ctx.strokeStyle = '#d97706';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(0, 0, 11, 0, Math.PI * 2);
-    ctx.stroke();
-    for (let i = 0; i < 4; i++) {
-      ctx.rotate(Math.PI / 4);
+  // Connecting timber/stone beam bridges toward adjacent wall segments
+  ctx.strokeStyle = stoneTop;
+  ctx.lineWidth = 6;
+  ctx.lineCap = 'round';
+  const links: [number, number][] = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ];
+  for (const [dx, dy] of links) {
+    if (hasNeighbor(dx, dy)) {
+      const nb = gridToScreen(b.gx + 0.5 + dx * 0.45, b.gy + 0.5 + dy * 0.45);
       ctx.beginPath();
-      ctx.moveTo(-11, 0);
-      ctx.lineTo(11, 0);
+      ctx.moveTo(c.sx, c.sy - h * 0.55);
+      ctx.lineTo(nb.sx, nb.sy - h * 0.55);
       ctx.stroke();
     }
-    ctx.restore();
-  } else if (id === 'lumbung') {
-    // Traditional stilted flared Nusantara Lumbung granary
-    const lw = 44 + level * 4;
-    ctx.fillStyle = '#78350f';
-    ctx.fillRect(x - lw * 0.35, y + 4, 5, 16);
-    ctx.fillRect(x + lw * 0.35 - 5, y + 4, 5, 16);
-    // Timber granary body
-    ctx.fillStyle = '#b45309';
-    ctx.fillRect(x - lw * 0.38, y - 12, lw * 0.76, 18);
-    ctx.strokeStyle = '#451a03';
-    ctx.strokeRect(x - lw * 0.38, y - 12, lw * 0.76, 18);
-
-    // Iconic tall flared lumbung roof
-    ctx.fillStyle = '#854d0e';
-    ctx.beginPath();
-    ctx.moveTo(x - lw * 0.52, y - 10);
-    ctx.quadraticCurveTo(x - lw * 0.2, y - 26, x, y - 38 - level * 3);
-    ctx.quadraticCurveTo(x + lw * 0.2, y - 26, x + lw * 0.52, y - 10);
-    ctx.closePath();
-    ctx.fill();
-    ctx.strokeStyle = trim;
-    ctx.lineWidth = 1.6;
-    ctx.stroke();
-
-    // Rice sacks outside
-    ctx.fillStyle = '#fef3c7';
-    ctx.beginPath();
-    ctx.arc(x - 18, y + 16, 5, 0, Math.PI * 2);
-    ctx.arc(x - 10, y + 17, 5, 0, Math.PI * 2);
-    ctx.fill();
-  } else if (id === 'jati') {
-    // Timber sawmill shed & stacked teak logs
-    ctx.fillStyle = '#78350f';
-    ctx.fillRect(x - 28, y - 12, 34, 24);
-    drawJogloRoof(ctx, x - 11, y - 10, 44, 18, '#713f12', '#a16207', trim);
-
-    // Stacked teak logs with light ring ends
-    for (let row = 0; row < 2; row++) {
-      for (let col = 0; col < 3 - row; col++) {
-        const lx = x + 16 + col * 9 + row * 4;
-        const ly = y + 12 - row * 8;
-        ctx.fillStyle = '#7c2d12';
-        ctx.fillRect(lx, ly - 4, 14, 7);
-        ctx.fillStyle = '#fde68a';
-        ctx.beginPath();
-        ctx.arc(lx, ly, 3.5, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
-  } else if (id === 'pandai_besi') {
-    // Stone hearth forge + glowing embers + chimney + rising smoke
-    ctx.fillStyle = '#475569';
-    ctx.fillRect(x - 24, y - 10, 48, 24);
-    ctx.fillStyle = '#334155';
-    ctx.fillRect(x + 8, y - 28, 12, 22);
-    drawJogloRoof(ctx, x - 4, y - 8, 52, 18, '#3f3f46', '#52525b', '#cbd5e1');
-
-    // Glowing furnace arch
-    const flicker = 0.7 + Math.sin(now / 90) * 0.25;
-    ctx.fillStyle = `rgba(249, 115, 22, ${flicker})`;
-    ctx.beginPath();
-    ctx.arc(x - 8, y + 10, 8, Math.PI, 0);
-    ctx.fill();
-
-    // Smoke puffs
-    for (let s = 0; s < 3; s++) {
-      const t = ((now / 45 + s * 11) % 32);
-      ctx.fillStyle = `rgba(226, 232, 240, ${Math.max(0, 0.45 - t / 70)})`;
-      ctx.beginPath();
-      ctx.arc(x + 14 + s * 2, y - 30 - t, 4 + t * 0.16, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  } else if (id === 'pasar') {
-    // Two colorful Nusantara spice market pavilions
-    const stalls = [
-      { dx: -16, dy: 2, awning: '#dc2626' },
-      { dx: 16, dy: 6, awning: '#d97706' },
-    ];
-    for (const st of stalls) {
-      ctx.fillStyle = '#78350f';
-      ctx.fillRect(x + st.dx - 13, y + st.dy - 10, 26, 18);
-      ctx.fillStyle = st.awning;
-      ctx.beginPath();
-      ctx.moveTo(x + st.dx - 17, y + st.dy - 8);
-      ctx.lineTo(x + st.dx, y + st.dy - 22 - level * 1.5);
-      ctx.lineTo(x + st.dx + 17, y + st.dy - 8);
-      ctx.closePath();
-      ctx.fill();
-      ctx.strokeStyle = '#fef3c7';
-      ctx.lineWidth = 1.2;
-      ctx.stroke();
-    }
-    // Spice baskets
-    ctx.fillStyle = '#fde047';
-    ctx.beginPath();
-    ctx.arc(x - 2, y + 16, 4.5, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#16a34a';
-    ctx.beginPath();
-    ctx.arc(x + 6, y + 17, 4.5, 0, Math.PI * 2);
-    ctx.fill();
-  } else if (id === 'pelabuhan') {
-    // Timber pier extending toward the turquoise bay + moored Pinisi/Jung sailboat
-    ctx.fillStyle = '#78350f';
-    ctx.fillRect(x - 24, y - 2, 64, 14);
-    ctx.fillStyle = '#b45309';
-    ctx.fillRect(x - 24, y - 2, 64, 4);
-    for (let px = -20; px <= 34; px += 18) {
-      ctx.fillStyle = '#451a03';
-      ctx.fillRect(x + px, y + 10, 4, 10);
-    }
-    // Harbor master warehouse on shore
-    ctx.fillStyle = '#e7d5b5';
-    ctx.fillRect(x - 32, y - 16, 26, 16);
-    drawJogloRoof(ctx, x - 19, y - 15, 34, 15, roofDark, roofLight, trim);
-
-    // Moored Nusantara sailboat gently bobbing
-    const bob = Math.sin(now / 420) * 3.5;
-    ctx.save();
-    ctx.translate(x + 48, y + 16 + bob);
-    ctx.fillStyle = '#5c2d12';
-    ctx.beginPath();
-    ctx.moveTo(-24, 0);
-    ctx.lineTo(24, 0);
-    ctx.lineTo(15, 10);
-    ctx.lineTo(-15, 10);
-    ctx.closePath();
-    ctx.fill();
-    ctx.fillStyle = factionColor;
-    ctx.beginPath();
-    ctx.moveTo(-2, -32);
-    ctx.lineTo(20, -4);
-    ctx.lineTo(-2, -4);
-    ctx.closePath();
-    ctx.fill();
-    ctx.strokeStyle = '#fef3c7';
-    ctx.lineWidth = 1.2;
-    ctx.stroke();
-    ctx.restore();
-  } else if (id === 'barak') {
-    // Training pavilion + palisade courtyard + faction shields
-    ctx.strokeStyle = '#78350f';
-    ctx.lineWidth = 3;
-    ctx.strokeRect(x - 30, y - 6, 60, 24);
-    ctx.fillStyle = '#d6b88d';
-    ctx.fillRect(x - 22, y - 14, 44, 20);
-    drawJogloRoof(ctx, x, y - 13, 54, 22 + level * 2, '#991b1b', '#b91c1c', trim);
-    // Shield emblem
-    ctx.fillStyle = factionColor;
-    ctx.beginPath();
-    ctx.arc(x, y - 2, 6, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = '#fde68a';
-    ctx.lineWidth = 1.4;
-    ctx.stroke();
-  } else if (id === 'benteng') {
-    // Stone & timber fortified watchtower with palisade wings
-    ctx.fillStyle = '#64748b';
-    ctx.fillRect(x - 34, y + 2, 68, 16);
-    ctx.fillStyle = level >= 3 ? '#94a3b8' : '#78716c';
-    ctx.fillRect(x - 16, y - 24 - level * 2, 32, 36 + level * 2);
-    ctx.strokeStyle = '#334155';
-    ctx.lineWidth = 1.6;
-    ctx.strokeRect(x - 16, y - 24 - level * 2, 32, 36 + level * 2);
-
-    // Watchtower timber roof
-    drawJogloRoof(ctx, x, y - 23 - level * 2, 42, 18, roofDark, roofLight, trim);
-
-    // Brazier flame on tower
-    const fGlow = 0.75 + Math.sin(now / 110) * 0.25;
-    ctx.fillStyle = `rgba(251, 146, 60, ${fGlow})`;
-    ctx.beginPath();
-    ctx.arc(x + 22, y - 2, 4.5, 0, Math.PI * 2);
-    ctx.fill();
   }
 }
 
@@ -545,6 +338,9 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
   onUpgradeBuilding,
   onHarvestBuilding,
   onHarvestAll,
+  onPlaceBuilding,
+  onMoveBuilding,
+  onDemolishBuilding,
   onDonateSupply,
   onTradeMarket,
   onRecruitHome,
@@ -556,8 +352,13 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
   const bgLoadedRef = useRef<boolean>(false);
   const buildingSpritesRef = useRef<Partial<Record<VillageBuildingId, HTMLCanvasElement>>>({});
 
-  const [selectedBuildingId, setSelectedBuildingId] = useState<VillageBuildingId | null>('pendopo');
-  const [hoveredId, setHoveredId] = useState<VillageBuildingId | null>(null);
+  const [toolMode, setToolMode] = useState<'select' | 'build' | 'move'>('select');
+  const [buildType, setBuildType] = useState<VillageBuildingId>('tembok');
+  const [selectedUid, setSelectedUid] = useState<string | null>('vb_pendopo');
+  const [movingUid, setMovingUid] = useState<string | null>(null);
+  const [hoverTile, setHoverTile] = useState<{ gx: number; gy: number } | null>(null);
+  const [hoveredBuildingUid, setHoveredBuildingUid] = useState<string | null>(null);
+
   const [userZoom, setUserZoom] = useState(1);
   const [panOffset, setPanOffset] = useState({ x: 0, y: 0 });
 
@@ -565,6 +366,16 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
   zoomRef.current = userZoom;
   const panRef = useRef(panOffset);
   panRef.current = panOffset;
+
+  const uiRef = useRef({
+    toolMode,
+    buildType,
+    selectedUid,
+    movingUid,
+    hoverTile,
+    hoveredBuildingUid,
+  });
+  uiRef.current = { toolMode, buildType, selectedUid, movingUid, hoverTile, hoveredBuildingUid };
 
   const dragRef = useRef<{
     active: boolean;
@@ -582,18 +393,24 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
     { x: number; y: number; vx: number; vy: number; born: number; size: number }[]
   >([]);
 
-  const spawnFeedbackAt = (plotId: VillageBuildingId, text: string, color = '#fef08a', withSparkles = false) => {
-    const plot = PLOTS.find((p) => p.id === plotId);
-    if (!plot) return;
+  const spawnFeedbackAtGrid = (
+    gx: number,
+    gy: number,
+    size: number,
+    text: string,
+    color = '#fef08a',
+    withSparkles = false,
+  ) => {
+    const pos = gridToScreen(gx + size / 2, gy + size / 2);
     const now = performance.now();
-    floatPopupsRef.current.push({ x: plot.x, y: plot.y - 32, text, color, born: now });
+    floatPopupsRef.current.push({ x: pos.sx, y: pos.sy - 36, text, color, born: now });
     if (withSparkles) {
       for (let i = 0; i < 16; i++) {
         const ang = (Math.PI * 2 * i) / 16 + Math.random() * 0.3;
         const spd = 0.5 + Math.random() * 1.4;
         sparklesRef.current.push({
-          x: plot.x,
-          y: plot.y,
+          x: pos.sx,
+          y: pos.sy - 8,
           vx: Math.cos(ang) * spd,
           vy: Math.sin(ang) * spd - 0.6,
           born: now,
@@ -605,14 +422,8 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
 
   const stateRef = useRef(state);
   stateRef.current = state;
-  const selRef = useRef(selectedBuildingId);
-  selRef.current = selectedBuildingId;
-  const hovRef = useRef(hoveredId);
-  hovRef.current = hoveredId;
-
   const transformRef = useRef({ scale: 1, offsetX: 0, offsetY: 0 });
 
-  // Preload painterly Nusantara terrain & 2.5D building sprites
   useEffect(() => {
     const bg = new Image();
     bg.src = '/assets/village-bg.jpg';
@@ -631,13 +442,11 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
   useEffect(() => {
     let rafId = 0;
 
-    // Animated tiny villagers walking along footpaths between plots
     const walkers = [
-      { from: 0, to: 7, t: 0.2, speed: 0.14, shirt: '#fef08a' },
-      { from: 6, to: 5, t: 0.65, speed: 0.11, shirt: '#93c5fd' },
-      { from: 3, to: 4, t: 0.4, speed: 0.12, shirt: '#fca5a5' },
-      { from: 7, to: 8, t: 0.85, speed: 0.13, shirt: '#86efac' },
-      { from: 0, to: 2, t: 0.1, speed: 0.16, shirt: '#fdba74' },
+      { gx: 4, gy: 7, tx: 9, ty: 7, t: 0.2, speed: 0.14, shirt: '#fef08a' },
+      { gx: 6, gy: 3, tx: 6, ty: 11, t: 0.65, speed: 0.11, shirt: '#93c5fd' },
+      { gx: 3, gy: 5, tx: 10, ty: 9, t: 0.4, speed: 0.12, shirt: '#fca5a5' },
+      { gx: 8, gy: 4, tx: 4, ty: 10, t: 0.85, speed: 0.13, shirt: '#86efac' },
     ];
 
     const birds = [
@@ -666,7 +475,6 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
 
-      // Full-bleed cover scaling + user zoom & clamped pan
       const baseScale = Math.max(rect.width / VILLAGE_VW, rect.height / VILLAGE_VH);
       const scale = baseScale * zoomRef.current;
       const maxPanX = Math.max(0, (VILLAGE_VW * scale - rect.width) / 2);
@@ -681,14 +489,14 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
       const def = FACTIONS_BY_ID[s.playerFactionId];
       const homeDisaster = s.activeDisasters.find((d) => d.nodeId === s.playerVillage.homeNodeId);
       const isNight = s.hour >= 19 || s.hour < 6;
+      const ui = uiRef.current;
 
       ctx.save();
       ctx.scale(dpr, dpr);
-
       ctx.translate(offsetX, offsetY);
       ctx.scale(scale, scale);
 
-      // 1. Paint lush Nusantara terrain backdrop (image or graceful emerald fallback)
+      // 1. Lush Painted Terrain Backdrop
       if (bgLoadedRef.current && bgImgRef.current) {
         ctx.drawImage(bgImgRef.current, 0, 0, VILLAGE_VW, VILLAGE_VH);
       } else {
@@ -699,12 +507,64 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
         ctx.fillRect(0, 0, VILLAGE_VW, VILLAGE_VH);
       }
 
-      // 2. Subtle animated river & cove wave sparkles
+      // 2. CoC Isometric Diamond Grid Overlay (vivid in build/move mode, subtle border in select mode)
+      ctx.save();
+      const showFullGrid = ui.toolMode === 'build' || (ui.toolMode === 'move' && ui.movingUid !== null);
+      traceIsoDiamond(ctx, 0, 0, VILLAGE_GRID_COLS);
+      ctx.fillStyle = showFullGrid ? 'rgba(12, 45, 39, 0.22)' : 'rgba(12, 45, 39, 0.06)';
+      ctx.fill();
+      ctx.strokeStyle = showFullGrid ? 'rgba(242, 207, 126, 0.6)' : 'rgba(242, 207, 126, 0.25)';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      if (showFullGrid) {
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.17)';
+        ctx.lineWidth = 0.8;
+        for (let i = 0; i <= VILLAGE_GRID_COLS; i++) {
+          const a = gridToScreen(i, 0);
+          const b = gridToScreen(i, VILLAGE_GRID_ROWS);
+          ctx.beginPath();
+          ctx.moveTo(a.sx, a.sy);
+          ctx.lineTo(b.sx, b.sy);
+          ctx.stroke();
+
+          const c = gridToScreen(0, i);
+          const d = gridToScreen(VILLAGE_GRID_COLS, i);
+          ctx.beginPath();
+          ctx.moveTo(c.sx, c.sy);
+          ctx.lineTo(d.sx, d.sy);
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+
+      // 3. Placement / Move Ghost Footprint Preview
+      if (ui.hoverTile && (ui.toolMode === 'build' || (ui.toolMode === 'move' && ui.movingUid))) {
+        const ghostSize =
+          ui.toolMode === 'build'
+            ? VILLAGE_BUILDING_META[ui.buildType].size
+            : s.playerVillage.placedBuildings.find((x) => x.uid === ui.movingUid)?.size ?? 1;
+        const canPlace = canPlaceOnVillageGrid(
+          s.playerVillage.placedBuildings,
+          ui.hoverTile.gx,
+          ui.hoverTile.gy,
+          ghostSize,
+          ui.toolMode === 'move' ? ui.movingUid ?? undefined : undefined,
+        );
+        traceIsoDiamond(ctx, ui.hoverTile.gx, ui.hoverTile.gy, ghostSize);
+        ctx.fillStyle = canPlace ? 'rgba(34, 197, 94, 0.36)' : 'rgba(239, 68, 68, 0.42)';
+        ctx.fill();
+        ctx.strokeStyle = canPlace ? '#4ade80' : '#f87171';
+        ctx.lineWidth = 2.4;
+        ctx.stroke();
+      }
+
+      // 4. River & Bay shimmer
       ctx.save();
       for (let i = 0; i < 6; i++) {
         const phase = (now / 900 + i * 0.7) % 1;
-        const wx = 820 + i * 38;
-        const wy = 510 + (i % 3) * 36;
+        const wx = 840 + i * 36;
+        const wy = 515 + (i % 3) * 34;
         ctx.strokeStyle = `rgba(224, 242, 254, ${0.42 * (1 - phase)})`;
         ctx.lineWidth = 1.6;
         ctx.beginPath();
@@ -713,174 +573,191 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
       }
       ctx.restore();
 
-      // 3. Animated villagers walking along village footpaths
-      for (const w of walkers) {
-        w.t = (w.t + 0.0022 * w.speed * 10) % 1;
-        const pa = PLOTS[w.from];
-        const pb = PLOTS[w.to];
-        const ping = w.t <= 0.5 ? w.t * 2 : (1 - w.t) * 2;
-        const vx = pa.x + (pb.x - pa.x) * ping;
-        const vy = pa.y + 18 + (pb.y - pa.y) * ping;
-
-        ctx.fillStyle = 'rgba(0,0,0,0.35)';
-        ctx.beginPath();
-        ctx.ellipse(vx, vy + 5, 4, 2, 0, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = w.shirt;
-        ctx.beginPath();
-        ctx.arc(vx, vy, 3.6, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = '#fde68a';
-        ctx.beginPath();
-        ctx.arc(vx, vy - 4.2, 2.3, 0, Math.PI * 2);
-        ctx.fill();
-      }
-
-      // 4. WIB Day/Night ambient tint (applied gently BEFORE bright UI bubbles/badges)
+      // 5. WIB Day/Night ambient tint
       if (isNight) {
-        ctx.fillStyle = 'rgba(10, 24, 48, 0.28)';
+        ctx.fillStyle = 'rgba(10, 24, 48, 0.26)';
         ctx.fillRect(0, 0, VILLAGE_VW, VILLAGE_VH);
       } else if (s.hour >= 16 && s.hour < 19) {
-        ctx.fillStyle = 'rgba(234, 88, 12, 0.09)';
+        ctx.fillStyle = 'rgba(234, 88, 12, 0.08)';
         ctx.fillRect(0, 0, VILLAGE_VW, VILLAGE_VH);
       }
 
-      // 5. Render the 9 Village Building Plots in Realistic 2.5D Isometric Architecture
+      // 6. Depth-sorted Isometric Buildings (Painter's Algorithm)
+      const sorted = [...s.playerVillage.placedBuildings].sort((a, b) => {
+        if (a.type === 'jalan' && b.type !== 'jalan') return -1;
+        if (b.type === 'jalan' && a.type !== 'jalan') return 1;
+        return a.gx + a.gy + a.size - (b.gx + b.gy + b.size);
+      });
+
       const bounce = Math.sin(now / 260) * 4;
-      for (const plot of PLOTS) {
-        const bState = s.playerVillage.buildings[plot.id];
-        const meta = VILLAGE_BUILDING_META[plot.id];
-        const lvl = bState.level;
-        const isSel = selRef.current === plot.id;
-        const isHov = hovRef.current === plot.id;
+      for (const b of sorted) {
+        const isSel = ui.selectedUid === b.uid;
+        const isHov = ui.hoveredBuildingUid === b.uid;
+        const isBeingMoved = ui.movingUid === b.uid;
+        const meta = VILLAGE_BUILDING_META[b.type];
+        const center = gridToScreen(b.gx + b.size / 2, b.gy + b.size / 2);
 
         ctx.save();
+        if (isBeingMoved) ctx.globalAlpha = 0.42;
 
-        // Subtle selection/hover ring beneath building
-        if (isSel || isHov) {
-          ctx.beginPath();
-          ctx.ellipse(plot.x, plot.y + 18, 52, 24, 0, 0, Math.PI * 2);
-          ctx.strokeStyle = isSel ? '#fde047' : 'rgba(253, 224, 71, 0.7)';
-          ctx.lineWidth = isSel ? 3 : 2;
-          ctx.stroke();
-          ctx.fillStyle = 'rgba(253, 224, 71, 0.12)';
+        // Highlight footprint base when selected or hovered
+        if (isSel || isHov || ui.toolMode === 'move') {
+          traceIsoDiamond(ctx, b.gx, b.gy, b.size);
+          ctx.fillStyle = isSel
+            ? 'rgba(253, 224, 71, 0.26)'
+            : ui.toolMode === 'move'
+              ? 'rgba(56, 189, 248, 0.18)'
+              : 'rgba(253, 224, 71, 0.14)';
           ctx.fill();
+          ctx.strokeStyle = isSel ? '#fde047' : ui.toolMode === 'move' ? '#38bdf8' : 'rgba(253,224,71,0.6)';
+          ctx.lineWidth = isSel ? 2.4 : 1.5;
+          ctx.stroke();
         }
 
-        const sprite = buildingSpritesRef.current[plot.id];
-        if (lvl > 0 && sprite) {
-          // Ground contact shadow + optional night lantern halo + crisp painted 2.5D sprite
-          ctx.fillStyle = 'rgba(8, 20, 14, 0.36)';
-          ctx.beginPath();
-          ctx.ellipse(plot.x + 3, plot.y + 20, 44 + lvl * 3, 17 + lvl * 1.4, 0, 0, Math.PI * 2);
-          ctx.fill();
+        if (b.type === 'jalan') {
+          drawIsoRoadTile(ctx, b.gx, b.gy);
+        } else if (b.type === 'tembok') {
+          drawIsoWallSegment(ctx, b, s.playerVillage.placedBuildings);
+        } else {
+          // Painted 2.5D Sprite Building centered on its 1x1 or 2x2 diamond
+          const sprite = buildingSpritesRef.current[b.type];
+          const cellCfg = SPRITE_CELLS[b.type];
 
           if (isNight) {
-            const glow = ctx.createRadialGradient(plot.x, plot.y, 4, plot.x, plot.y, 64);
+            const glow = ctx.createRadialGradient(center.sx, center.sy, 4, center.sx, center.sy, 54);
             glow.addColorStop(0, 'rgba(251, 191, 36, 0.34)');
             glow.addColorStop(1, 'rgba(251, 191, 36, 0)');
             ctx.fillStyle = glow;
             ctx.beginPath();
-            ctx.arc(plot.x, plot.y, 64, 0, Math.PI * 2);
+            ctx.arc(center.sx, center.sy, 54, 0, Math.PI * 2);
             ctx.fill();
           }
 
-          const cellCfg = SPRITE_CELLS[plot.id];
-          const levelScale = 0.84 + (lvl - 1) * 0.07;
-          const targetBox = cellCfg.baseDrawSize * levelScale;
-          const aspect = sprite.width / Math.max(1, sprite.height);
-          const drawW = aspect >= 1 ? targetBox : targetBox * aspect;
-          const drawH = aspect >= 1 ? targetBox / aspect : targetBox;
-
-          ctx.drawImage(
-            sprite,
-            plot.x - drawW / 2,
-            plot.y + cellCfg.yOffset - drawH / 2,
-            drawW,
-            drawH,
-          );
-
-          // Royal faction flag waving atop Pendopo & Barak
-          if (plot.id === 'pendopo' || plot.id === 'barak') {
-            const wave = Math.sin(now / 220) * 2.5;
-            const fx = plot.x + 2;
-            const fy = plot.y + cellCfg.yOffset - drawH * 0.45;
-            ctx.fillStyle = def.color;
+          if (sprite && cellCfg) {
+            // Subtle shadow under footprint
+            ctx.fillStyle = 'rgba(8, 20, 14, 0.34)';
             ctx.beginPath();
-            ctx.moveTo(fx, fy);
-            ctx.lineTo(fx + 16, fy + 4 + wave);
-            ctx.lineTo(fx, fy + 9);
-            ctx.closePath();
+            ctx.ellipse(center.sx + 2, center.sy + 4, 24 * b.size, 11 * b.size, 0, 0, Math.PI * 2);
             ctx.fill();
+
+            const levelScale = 0.88 + (b.level - 1) * 0.06;
+            const targetBox = cellCfg.baseDrawSize * levelScale;
+            const aspect = sprite.width / Math.max(1, sprite.height);
+            const drawW = aspect >= 1 ? targetBox : targetBox * aspect;
+            const drawH = aspect >= 1 ? targetBox / aspect : targetBox;
+
+            ctx.drawImage(
+              sprite,
+              center.sx - drawW / 2,
+              center.sy + cellCfg.yOffset - drawH / 2,
+              drawW,
+              drawH,
+            );
+
+            if (b.type === 'pendopo' || b.type === 'barak') {
+              const wave = Math.sin(now / 220) * 2.5;
+              const fx = center.sx + 2;
+              const fy = center.sy + cellCfg.yOffset - drawH * 0.45;
+              ctx.fillStyle = def.color;
+              ctx.beginPath();
+              ctx.moveTo(fx, fy);
+              ctx.lineTo(fx + 15, fy + 4 + wave);
+              ctx.lineTo(fx, fy + 9);
+              ctx.closePath();
+              ctx.fill();
+            }
+          } else {
+            ctx.font = '24px sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText(meta.icon, center.sx, center.sy);
           }
-        } else {
-          drawNusantaraBuilding(ctx, plot.id, plot.x, plot.y, lvl, def.color, now, isNight);
-        }
 
-        // Clean Rounded Label Pill below plot
-        const label = `${meta.name.split(' ')[0]} Lv.${lvl}`;
-        ctx.font = '700 11px "Plus Jakarta Sans", sans-serif';
-        const tw = ctx.measureText(label).width;
-        ctx.fillStyle = 'rgba(8, 25, 21, 0.88)';
-        ctx.beginPath();
-        ctx.roundRect(plot.x - tw / 2 - 8, plot.y + 28, tw + 16, 18, 99);
-        ctx.fill();
-        ctx.strokeStyle = isSel ? '#fde047' : lvl > 0 ? 'rgba(212, 168, 83, 0.55)' : 'rgba(255,255,255,0.25)';
-        ctx.lineWidth = 1.2;
-        ctx.stroke();
-        ctx.fillStyle = lvl > 0 ? '#fef3c7' : '#cbd5e1';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(label, plot.x, plot.y + 37);
-
-        // Floating Harvest Bubble when ready
-        if (bState.pendingHarvest >= 1 && meta.harvestResource) {
-          const amt = Math.floor(bState.pendingHarvest);
-          const bx = plot.x;
-          const by = plot.y - 44 + bounce;
-          ctx.save();
-          ctx.shadowColor = 'rgba(0,0,0,0.4)';
-          ctx.shadowBlur = 8;
-          ctx.fillStyle = '#fef3c7';
-          ctx.strokeStyle = '#b45309';
-          ctx.lineWidth = 2;
-          ctx.beginPath();
-          ctx.roundRect(bx - 30, by - 13, 60, 24, 12);
-          ctx.fill();
-          ctx.stroke();
-          ctx.restore();
-
-          ctx.fillStyle = '#451a03';
-          ctx.font = '800 11px "Plus Jakarta Sans", sans-serif';
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(`${meta.icon} +${amt}`, bx, by - 1);
-        }
-
-        // Garrison count badge on Barak Laskar
-        if (plot.id === 'barak' && lvl > 0) {
-          const home = s.nodes[s.playerVillage.homeNodeId];
-          if (home) {
-            const troopsCount = totalTroops(home.garrison);
-            ctx.fillStyle = 'rgba(153, 27, 27, 0.92)';
+          // Label pill (always shown on Pendopo or selected/hovered)
+          if (isSel || isHov || b.type === 'pendopo') {
+            const label = `${meta.name.split(' ')[0]} Lv.${b.level}`;
+            ctx.font = '700 10px "Plus Jakarta Sans", sans-serif';
+            const tw = ctx.measureText(label).width;
+            ctx.fillStyle = 'rgba(8, 25, 21, 0.9)';
             ctx.beginPath();
-            ctx.roundRect(plot.x - 28, plot.y - 44, 56, 17, 99);
+            ctx.roundRect(center.sx - tw / 2 - 7, center.sy + 14, tw + 14, 16, 99);
             ctx.fill();
-            ctx.strokeStyle = '#fde68a';
+            ctx.strokeStyle = isSel ? '#fde047' : 'rgba(212, 168, 83, 0.55)';
             ctx.lineWidth = 1;
             ctx.stroke();
-            ctx.fillStyle = '#fff';
-            ctx.font = '700 10px "Plus Jakarta Sans", sans-serif';
+            ctx.fillStyle = '#fef3c7';
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
-            ctx.fillText(`⚔ ${troopsCount}`, plot.x, plot.y - 35.5);
+            ctx.fillText(label, center.sx, center.sy + 22);
+          }
+
+          // Garrison count badge on Barak
+          if (b.type === 'barak') {
+            const home = s.nodes[s.playerVillage.homeNodeId];
+            if (home) {
+              const troopsCount = totalTroops(home.garrison);
+              ctx.fillStyle = 'rgba(153, 27, 27, 0.92)';
+              ctx.beginPath();
+              ctx.roundRect(center.sx - 25, center.sy - 54, 50, 16, 99);
+              ctx.fill();
+              ctx.strokeStyle = '#fde68a';
+              ctx.lineWidth = 1;
+              ctx.stroke();
+              ctx.fillStyle = '#fff';
+              ctx.font = '700 10px "Plus Jakarta Sans", sans-serif';
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'middle';
+              ctx.fillText(`⚔ ${troopsCount}`, center.sx, center.sy - 46);
+            }
+          }
+
+          // Floating harvest bubble
+          if (b.pendingHarvest >= 1 && meta.harvestResource) {
+            const amt = Math.floor(b.pendingHarvest);
+            const bx = center.sx;
+            const by = center.sy - 48 + bounce;
+            ctx.save();
+            ctx.shadowColor = 'rgba(0,0,0,0.45)';
+            ctx.shadowBlur = 8;
+            ctx.fillStyle = '#fef3c7';
+            ctx.strokeStyle = '#b45309';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.roundRect(bx - 28, by - 12, 56, 22, 11);
+            ctx.fill();
+            ctx.stroke();
+            ctx.restore();
+
+            ctx.fillStyle = '#451a03';
+            ctx.font = '800 10px "Plus Jakarta Sans", sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(`${meta.icon} +${amt}`, bx, by - 1);
           }
         }
 
         ctx.restore();
       }
 
-      // 5b. Golden Sparkle Particles & Floating Feedback Text
+      // 7. Tiny villagers walking along the village grid
+      for (const w of walkers) {
+        w.t = (w.t + 0.0022 * w.speed * 10) % 1;
+        const ping = w.t <= 0.5 ? w.t * 2 : (1 - w.t) * 2;
+        const p = gridToScreen(w.gx + (w.tx - w.gx) * ping, w.gy + (w.ty - w.gy) * ping);
+        ctx.fillStyle = 'rgba(0,0,0,0.35)';
+        ctx.beginPath();
+        ctx.ellipse(p.sx, p.sy + 4, 3.8, 1.8, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = w.shirt;
+        ctx.beginPath();
+        ctx.arc(p.sx, p.sy, 3.3, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#fde68a';
+        ctx.beginPath();
+        ctx.arc(p.sx, p.sy - 4, 2.1, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // 8. Golden Sparkle Particles & Floating Popups
       sparklesRef.current = sparklesRef.current.filter((sp) => now - sp.born < 900);
       for (const sp of sparklesRef.current) {
         const age = (now - sp.born) / 900;
@@ -908,7 +785,7 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
         ctx.restore();
       }
 
-      // 6. Flying tropical birds & soft sunlight vignette
+      // 9. Birds
       ctx.strokeStyle = isNight ? 'rgba(203, 213, 225, 0.3)' : 'rgba(255, 255, 255, 0.55)';
       ctx.lineWidth = 1.5;
       for (const b of birds) {
@@ -921,7 +798,6 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
         ctx.stroke();
       }
 
-      // Disaster atmospheric tint over village if home node hit
       if (homeDisaster) {
         ctx.fillStyle = 'rgba(234, 88, 12, 0.16)';
         ctx.fillRect(0, 0, VILLAGE_VW, VILLAGE_VH);
@@ -935,16 +811,26 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
     return () => cancelAnimationFrame(rafId);
   }, []);
 
-  const hitTestPlot = (clientX: number, clientY: number): PlotPos | null => {
+  const clientToVirtual = (clientX: number, clientY: number) => {
     const canvas = canvasRef.current;
-    if (!canvas) return null;
+    if (!canvas) return { vx: 0, vy: 0 };
     const rect = canvas.getBoundingClientRect();
     const { scale, offsetX, offsetY } = transformRef.current;
-    const vx = (clientX - rect.left - offsetX) / scale;
-    const vy = (clientY - rect.top - offsetY) / scale;
+    return {
+      vx: (clientX - rect.left - offsetX) / scale,
+      vy: (clientY - rect.top - offsetY) / scale,
+    };
+  };
 
-    for (const p of PLOTS) {
-      if (Math.hypot(p.x - vx, p.y - vy) <= 56) return p;
+  const findBuildingAtTile = (gx: number, gy: number): PlacedVillageBuilding | null => {
+    // Check non-road buildings first so walls/buildings above roads win selection
+    const candidates = [...state.playerVillage.placedBuildings].sort((a, b) =>
+      a.type === 'jalan' && b.type !== 'jalan' ? 1 : -1,
+    );
+    for (const b of candidates) {
+      if (gx >= b.gx && gx < b.gx + b.size && gy >= b.gy && gy < b.gy + b.size) {
+        return b;
+      }
     }
     return null;
   };
@@ -961,8 +847,12 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
   };
 
   const handleMouseMove = (e: React.MouseEvent) => {
-    const hit = hitTestPlot(e.clientX, e.clientY);
-    setHoveredId(hit ? hit.id : null);
+    const { vx, vy } = clientToVirtual(e.clientX, e.clientY);
+    const { gx, gy } = screenToGrid(vx, vy);
+    const inBounds = gx >= 0 && gy >= 0 && gx < VILLAGE_GRID_COLS && gy < VILLAGE_GRID_ROWS;
+    setHoverTile(inBounds ? { gx, gy } : null);
+    const hitB = inBounds ? findBuildingAtTile(gx, gy) : null;
+    setHoveredBuildingUid(hitB ? hitB.uid : null);
 
     if (!dragRef.current.active) return;
     const dx = e.clientX - dragRef.current.startX;
@@ -976,15 +866,60 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
     dragRef.current.active = false;
     if (wasMoved) return;
 
-    const hit = hitTestPlot(e.clientX, e.clientY);
-    if (!hit) return;
-    const bState = state.playerVillage.buildings[hit.id];
-    const meta = VILLAGE_BUILDING_META[hit.id];
-    if (bState && bState.pendingHarvest >= 1 && meta.harvestResource) {
-      spawnFeedbackAt(hit.id, `+${Math.floor(bState.pendingHarvest)} ${meta.icon}`, '#fde047', true);
-      onHarvestBuilding(hit.id);
+    const { vx, vy } = clientToVirtual(e.clientX, e.clientY);
+    const { gx, gy } = screenToGrid(vx, vy);
+    const inBounds = gx >= 0 && gy >= 0 && gx < VILLAGE_GRID_COLS && gy < VILLAGE_GRID_ROWS;
+    if (!inBounds) return;
+
+    if (toolMode === 'build') {
+      const meta = VILLAGE_BUILDING_META[buildType];
+      const res = onPlaceBuilding(buildType, gx, gy);
+      if (res.ok) {
+        spawnFeedbackAtGrid(gx, gy, meta.size, `+ ${meta.name}`, '#86efac', true);
+        if (res.uid) setSelectedUid(res.uid);
+        // Stay in build mode for rapid walls & roads, otherwise return to select
+        if (buildType !== 'tembok' && buildType !== 'jalan') {
+          setToolMode('select');
+        }
+      }
+      return;
     }
-    setSelectedBuildingId(hit.id);
+
+    if (toolMode === 'move') {
+      if (!movingUid) {
+        const hitB = findBuildingAtTile(gx, gy);
+        if (hitB) {
+          setMovingUid(hitB.uid);
+          setSelectedUid(hitB.uid);
+        }
+      } else {
+        const movedB = state.playerVillage.placedBuildings.find((b) => b.uid === movingUid);
+        const ok = onMoveBuilding(movingUid, gx, gy);
+        if (ok && movedB) {
+          spawnFeedbackAtGrid(gx, gy, movedB.size, 'Dipindahkan!', '#93c5fd', true);
+          setMovingUid(null);
+          setToolMode('select');
+        }
+      }
+      return;
+    }
+
+    // Select mode
+    const hitB = findBuildingAtTile(gx, gy);
+    if (!hitB) return;
+    const meta = VILLAGE_BUILDING_META[hitB.type];
+    if (hitB.pendingHarvest >= 1 && meta.harvestResource) {
+      spawnFeedbackAtGrid(
+        hitB.gx,
+        hitB.gy,
+        hitB.size,
+        `+${Math.floor(hitB.pendingHarvest)} ${meta.icon}`,
+        '#fde047',
+        true,
+      );
+      onHarvestBuilding(hitB.uid);
+    }
+    setSelectedUid(hitB.uid);
   };
 
   const handleWheel = (e: React.WheelEvent) => {
@@ -998,14 +933,20 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
   };
 
   const totalPendingHarvest = Math.floor(
-    Object.values(state.playerVillage.buildings).reduce((sum, b) => sum + b.pendingHarvest, 0),
+    state.playerVillage.placedBuildings.reduce((sum, b) => sum + b.pendingHarvest, 0),
   );
-  const selectedMeta = selectedBuildingId ? VILLAGE_BUILDING_META[selectedBuildingId] : null;
-  const selectedState = selectedBuildingId ? state.playerVillage.buildings[selectedBuildingId] : null;
+  const pendopoLevel =
+    state.playerVillage.placedBuildings.find((b) => b.type === 'pendopo')?.level ?? 1;
+  const selectedBuilding =
+    state.playerVillage.placedBuildings.find((b) => b.uid === selectedUid) ?? null;
+  const selectedMeta = selectedBuilding ? VILLAGE_BUILDING_META[selectedBuilding.type] : null;
+
   const playerFactionDef = FACTIONS_BY_ID[state.playerFactionId];
   const playerFactionState = state.factions[state.playerFactionId];
   const homeNode = state.nodes[state.playerVillage.homeNodeId];
-  const homeDisaster = state.activeDisasters.find((d) => d.nodeId === state.playerVillage.homeNodeId);
+  const homeDisaster = state.activeDisasters.find(
+    (d) => d.nodeId === state.playerVillage.homeNodeId,
+  );
 
   const rankedMembers = [
     ...state.playerVillage.fellowMembers,
@@ -1021,7 +962,13 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
   return (
     <div
       ref={containerRef}
-      style={{ position: 'relative', width: '100%', height: '100%', overflow: 'hidden', userSelect: 'none' }}
+      style={{
+        position: 'relative',
+        width: '100%',
+        height: '100%',
+        overflow: 'hidden',
+        userSelect: 'none',
+      }}
     >
       <canvas
         ref={canvasRef}
@@ -1031,41 +978,27 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
         onWheel={handleWheel}
         onMouseLeave={() => {
           dragRef.current.active = false;
-          setHoveredId(null);
+          setHoverTile(null);
+          setHoveredBuildingUid(null);
         }}
         style={{
           width: '100%',
           height: '100%',
           display: 'block',
-          cursor: hoveredId ? 'pointer' : userZoom > 1 ? 'grab' : 'default',
+          cursor:
+            toolMode === 'build'
+              ? 'crosshair'
+              : toolMode === 'move'
+                ? 'move'
+                : hoveredBuildingUid
+                  ? 'pointer'
+                  : userZoom > 1
+                    ? 'grab'
+                    : 'default',
         }}
       />
 
-      {userZoom > 1 && (
-        <button
-          onClick={() => {
-            setUserZoom(1);
-            setPanOffset({ x: 0, y: 0 });
-          }}
-          className="btn-ghost"
-          style={{
-            position: 'absolute',
-            bottom: 16,
-            right: selectedBuildingId ? 364 : 16,
-            padding: '6px 10px',
-            borderRadius: 8,
-            fontSize: 11,
-            display: 'flex',
-            alignItems: 'center',
-            gap: 5,
-            zIndex: 20,
-          }}
-        >
-          <LocateFixed size={14} /> Reset Kamera ({Math.round(userZoom * 100)}%)
-        </button>
-      )}
-
-      {/* Village Header Pill (Top-Left) */}
+      {/* Village Header Pill with CoC Layout Defense & Synergy Scores */}
       <div
         className="panel-surface"
         style={{
@@ -1086,47 +1019,222 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
             {state.playerVillage.name}
           </div>
           <div style={{ fontSize: 11, color: 'var(--parchment-muted)' }}>
-            Anggota Fraksi <strong>{playerFactionDef.name}</strong> • Jabatan:{' '}
-            <strong style={{ color: '#86efac' }}>{state.playerVillage.role}</strong>
+            {playerFactionDef.name} • Jabatan:{' '}
+            <strong style={{ color: '#86efac' }}>{state.playerVillage.role}</strong> • 🛡️ Base{' '}
+            <strong style={{ color: '#93c5fd' }}>{state.playerVillage.baseDefenseScore}</strong> • ✨
+            Sinergi <strong style={{ color: '#fde047' }}>+{state.playerVillage.adjacencyBonusPct}%</strong>
           </div>
         </div>
       </div>
 
-      {/* Harvest All Button (Bottom-Center) */}
-      {totalPendingHarvest >= 5 && (
-        <button
-          onClick={() => {
-            for (const p of PLOTS) {
-              const bs = state.playerVillage.buildings[p.id];
-              const m = VILLAGE_BUILDING_META[p.id];
-              if (bs.pendingHarvest >= 1 && m.harvestResource) {
-                spawnFeedbackAt(p.id, `+${Math.floor(bs.pendingHarvest)} ${m.icon}`, '#fde047', true);
-              }
-            }
-            onHarvestAll();
-          }}
-          className="btn-gold pulse-gold"
+      {/* Build Catalog Tray (visible in CoC Build mode) */}
+      {toolMode === 'build' && (
+        <div
+          className="panel-surface"
           style={{
             position: 'absolute',
-            bottom: 18,
+            bottom: 68,
             left: '50%',
             transform: 'translateX(-50%)',
-            padding: '10px 20px',
+            maxWidth: 'calc(100vw - 380px)',
+            overflowX: 'auto',
+            padding: '8px 10px',
+            borderRadius: 12,
+            display: 'flex',
+            gap: 8,
+            zIndex: 26,
+          }}
+        >
+          {BUILD_CATALOG_ORDER.map((id) => {
+            const meta = VILLAGE_BUILDING_META[id];
+            const count = state.playerVillage.placedBuildings.filter((b) => b.type === id).length;
+            const limit = meta.maxCount(pendopoLevel);
+            const active = buildType === id;
+            const costStr = Object.entries(meta.baseCost)
+              .map(([k, v]) => `${v} ${k}`)
+              .join(', ');
+            return (
+              <button
+                key={id}
+                disabled={count >= limit}
+                onClick={() => setBuildType(id)}
+                style={{
+                  minWidth: 118,
+                  padding: '6px 8px',
+                  borderRadius: 9,
+                  textAlign: 'left',
+                  background: active ? 'rgba(212, 168, 83, 0.24)' : 'rgba(0,0,0,0.28)',
+                  border: active ? '1px solid #fde047' : '1px solid rgba(255,255,255,0.12)',
+                  color: 'var(--parchment)',
+                  flexShrink: 0,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, fontWeight: 700 }}>
+                  <span>
+                    {meta.icon} {meta.name.split(' ')[0]}
+                  </span>
+                  <span style={{ fontSize: 10, color: count >= limit ? '#fca5a5' : '#86efac' }}>
+                    {count}/{limit}
+                  </span>
+                </div>
+                <div style={{ fontSize: 9.5, color: 'var(--parchment-muted)', marginTop: 2 }}>
+                  {meta.size}×{meta.size} • {costStr}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Move Instruction Banner */}
+      {toolMode === 'move' && (
+        <div
+          className="panel-surface"
+          style={{
+            position: 'absolute',
+            bottom: 68,
+            left: '50%',
+            transform: 'translateX(-50%)',
+            padding: '7px 14px',
             borderRadius: 999,
-            fontSize: 13,
+            fontSize: 12,
+            borderColor: '#38bdf8',
+            color: '#bae6fd',
+            zIndex: 26,
+          }}
+        >
+          {movingUid
+            ? '✋ Klik petak hijau di grid untuk menaruh bangunan di posisi baru'
+            : '✋ Klik bangunan mana saja di grid untuk memindahkannya'}
+        </div>
+      )}
+
+      {/* CoC Creative Control Bar (Bottom-Center) */}
+      <div
+        className="panel-surface"
+        style={{
+          position: 'absolute',
+          bottom: 14,
+          left: '50%',
+          transform: 'translateX(-50%)',
+          padding: '5px 8px',
+          borderRadius: 999,
+          display: 'flex',
+          alignItems: 'center',
+          gap: 6,
+          zIndex: 26,
+        }}
+      >
+        <button
+          onClick={() => {
+            setToolMode('select');
+            setMovingUid(null);
+          }}
+          className={toolMode === 'select' ? 'btn-gold' : 'btn-ghost'}
+          style={{
+            padding: '7px 12px',
+            borderRadius: 999,
+            fontSize: 12,
             display: 'flex',
             alignItems: 'center',
-            gap: 8,
-            boxShadow: '0 8px 24px rgba(0,0,0,0.45)',
+            gap: 5,
+          }}
+        >
+          <MousePointer size={14} /> Pilih
+        </button>
+        <button
+          onClick={() => {
+            setToolMode('build');
+            setMovingUid(null);
+          }}
+          className={toolMode === 'build' ? 'btn-gold' : 'btn-ghost'}
+          style={{
+            padding: '7px 12px',
+            borderRadius: 999,
+            fontSize: 12,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 5,
+          }}
+        >
+          <Hammer size={14} /> Bangun
+        </button>
+        <button
+          onClick={() => {
+            setToolMode('move');
+            setMovingUid(null);
+          }}
+          className={toolMode === 'move' ? 'btn-gold' : 'btn-ghost'}
+          style={{
+            padding: '7px 12px',
+            borderRadius: 999,
+            fontSize: 12,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 5,
+          }}
+        >
+          <Hand size={14} /> Tata Desa
+        </button>
+
+        {totalPendingHarvest >= 5 && (
+          <button
+            onClick={() => {
+              for (const b of state.playerVillage.placedBuildings) {
+                const m = VILLAGE_BUILDING_META[b.type];
+                if (b.pendingHarvest >= 1 && m.harvestResource) {
+                  spawnFeedbackAtGrid(
+                    b.gx,
+                    b.gy,
+                    b.size,
+                    `+${Math.floor(b.pendingHarvest)} ${m.icon}`,
+                    '#fde047',
+                    true,
+                  );
+                }
+              }
+              onHarvestAll();
+            }}
+            className="btn-gold pulse-gold"
+            style={{
+              padding: '7px 14px',
+              borderRadius: 999,
+              fontSize: 12,
+              display: 'flex',
+              alignItems: 'center',
+              gap: 5,
+            }}
+          >
+            <Sparkles size={14} /> Panen (+{totalPendingHarvest})
+          </button>
+        )}
+      </div>
+
+      {userZoom > 1 && (
+        <button
+          onClick={() => {
+            setUserZoom(1);
+            setPanOffset({ x: 0, y: 0 });
+          }}
+          className="btn-ghost"
+          style={{
+            position: 'absolute',
+            bottom: 16,
+            right: selectedBuilding ? 364 : 16,
+            padding: '6px 10px',
+            borderRadius: 8,
+            fontSize: 11,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 5,
             zIndex: 20,
           }}
         >
-          <Sparkles size={16} />
-          Panen Semua Hasil Desa (+{totalPendingHarvest})
+          <LocateFixed size={14} /> Reset Kamera
         </button>
       )}
 
-      {/* Disaster Banner in Village View */}
+      {/* Disaster Banner */}
       {homeDisaster && (
         <div
           style={{
@@ -1143,12 +1251,12 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
             maxWidth: 360,
           }}
         >
-          🌋 <strong>{homeDisaster.name}</strong> sedang melanda wilayah fraksimu! Buka Peta Nusantara untuk kirim Bantuan Darurat.
+          🌋 <strong>{homeDisaster.name}</strong> melanda wilayah fraksimu! Buka Peta Nusantara untuk kirim Bantuan Darurat.
         </div>
       )}
 
       {/* Selected Building Inspector Drawer */}
-      {selectedBuildingId && selectedMeta && selectedState && (
+      {selectedBuilding && selectedMeta && (
         <aside
           className="panel-surface drawer-panel"
           style={{
@@ -1178,14 +1286,14 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
               <span style={{ fontSize: 26 }}>{selectedMeta.icon}</span>
               <div>
                 <div style={{ fontSize: 10, color: 'var(--gold)', fontWeight: 700 }}>
-                  BANGUNAN DESA • LV.{selectedState.level}/{selectedMeta.maxLevel}
+                  {selectedBuilding.size}×{selectedBuilding.size} PETAK ({selectedBuilding.gx},{selectedBuilding.gy}) • LV.{selectedBuilding.level}/{selectedMeta.maxLevel}
                 </div>
                 <h3 className="font-display" style={{ margin: 0, fontSize: 17, color: 'var(--gold-bright)' }}>
                   {selectedMeta.name}
                 </h3>
               </div>
             </div>
-            <button onClick={() => setSelectedBuildingId(null)} className="btn-ghost" style={{ padding: 5, borderRadius: 7 }}>
+            <button onClick={() => setSelectedUid(null)} className="btn-ghost" style={{ padding: 5, borderRadius: 7 }}>
               <X size={15} />
             </button>
           </div>
@@ -1194,6 +1302,32 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
             <p style={{ margin: 0, fontSize: 12, color: 'var(--parchment)', lineHeight: 1.5 }}>
               {selectedMeta.description}
             </p>
+
+            {/* Quick CoC Layout Controls (Move / Demolish) */}
+            <div style={{ display: 'grid', gridTemplateColumns: selectedBuilding.type === 'pendopo' ? '1fr' : '1fr 1fr', gap: 8 }}>
+              <button
+                onClick={() => {
+                  setToolMode('move');
+                  setMovingUid(selectedBuilding.uid);
+                }}
+                className="btn-ghost"
+                style={{ padding: '7px 10px', borderRadius: 8, fontSize: 11, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 5 }}
+              >
+                <Hand size={13} /> Pindah Lokasi
+              </button>
+              {selectedBuilding.type !== 'pendopo' && (
+                <button
+                  onClick={() => {
+                    const ok = onDemolishBuilding(selectedBuilding.uid);
+                    if (ok) setSelectedUid(null);
+                  }}
+                  className="btn-crimson"
+                  style={{ padding: '7px 10px', borderRadius: 8, fontSize: 11, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 5 }}
+                >
+                  <Trash2 size={13} /> Bongkar (+50%)
+                </button>
+              )}
+            </div>
 
             {/* Production & Harvest Info */}
             {selectedMeta.harvestResource && (
@@ -1212,15 +1346,25 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
                     Siap Dipanen ({selectedMeta.harvestResource.toUpperCase()})
                   </div>
                   <div style={{ fontSize: 16, fontWeight: 700, color: '#fde68a' }}>
-                    {Math.floor(selectedState.pendingHarvest)}{' '}
+                    {Math.floor(selectedBuilding.pendingHarvest)}{' '}
                     <span style={{ fontSize: 11, color: '#86efac' }}>
-                      (+{selectedState.level * selectedMeta.harvestPerHourPerLevel}/jam)
+                      (+{Math.round(selectedBuilding.level * selectedMeta.harvestPerHourPerLevel * (1 + state.playerVillage.adjacencyBonusPct / 100))}/jam)
                     </span>
                   </div>
                 </div>
                 <button
-                  disabled={selectedState.pendingHarvest < 1}
-                  onClick={() => onHarvestBuilding(selectedBuildingId)}
+                  disabled={selectedBuilding.pendingHarvest < 1}
+                  onClick={() => {
+                    spawnFeedbackAtGrid(
+                      selectedBuilding.gx,
+                      selectedBuilding.gy,
+                      selectedBuilding.size,
+                      `+${Math.floor(selectedBuilding.pendingHarvest)} ${selectedMeta.icon}`,
+                      '#fde047',
+                      true,
+                    );
+                    onHarvestBuilding(selectedBuilding.uid);
+                  }}
                   className="btn-gold"
                   style={{ padding: '6px 12px', borderRadius: 8, fontSize: 12 }}
                 >
@@ -1230,55 +1374,56 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
             )}
 
             {/* Upgrade Card */}
-            <div style={{ background: 'rgba(255,255,255,0.04)', padding: 12, borderRadius: 10, border: '1px solid rgba(212,168,83,0.2)' }}>
-              <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--gold-bright)', marginBottom: 4 }}>
-                {selectedState.level === 0
-                  ? 'Bangun Sekarang (Lv.1)'
-                  : selectedState.level >= selectedMeta.maxLevel
-                    ? 'Bangunan Sudah Maksimal'
-                    : `Upgrade ke Lv.${selectedState.level + 1}`}
+            {selectedBuilding.level < selectedMeta.maxLevel && (
+              <div style={{ background: 'rgba(255,255,255,0.04)', padding: 12, borderRadius: 10, border: '1px solid rgba(212,168,83,0.2)' }}>
+                <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--gold-bright)', marginBottom: 4 }}>
+                  Upgrade ke Lv.{selectedBuilding.level + 1}
+                </div>
+                <div style={{ fontSize: 11, color: 'var(--parchment-muted)', marginBottom: 8 }}>
+                  Biaya:{' '}
+                  {Object.entries(selectedMeta.baseCost)
+                    .map(([k, v]) => {
+                      const mult = 1 + selectedBuilding.level * 0.5;
+                      const multShip =
+                        selectedBuilding.type === 'pelabuhan' && k === 'kayu'
+                          ? playerFactionDef.modifiers.shipCostMult
+                          : 1;
+                      return `${Math.round((v ?? 0) * mult * multShip)} ${k}`;
+                    })
+                    .join(', ')}
+                </div>
+                <button
+                  onClick={() => {
+                    spawnFeedbackAtGrid(
+                      selectedBuilding.gx,
+                      selectedBuilding.gy,
+                      selectedBuilding.size,
+                      `⬆ Lv.${selectedBuilding.level + 1}`,
+                      '#86efac',
+                      true,
+                    );
+                    onUpgradeBuilding(selectedBuilding.uid);
+                  }}
+                  className="btn-gold"
+                  style={{
+                    width: '100%',
+                    padding: '8px 12px',
+                    borderRadius: 8,
+                    fontSize: 12,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 6,
+                  }}
+                >
+                  <ArrowUpCircle size={15} />
+                  Upgrade (+25 Poin Kontribusi)
+                </button>
               </div>
-              {selectedState.level < selectedMeta.maxLevel && (
-                <>
-                  <div style={{ fontSize: 11, color: 'var(--parchment-muted)', marginBottom: 8 }}>
-                    Biaya:{' '}
-                    {Object.entries(selectedMeta.baseCost)
-                      .map(([k, v]) => {
-                        const mult = 1 + selectedState.level * 0.5;
-                        const multShip =
-                          selectedBuildingId === 'pelabuhan' && k === 'kayu'
-                            ? playerFactionDef.modifiers.shipCostMult
-                            : 1;
-                        return `${Math.round((v ?? 0) * mult * multShip)} ${k}`;
-                      })
-                      .join(', ')}
-                  </div>
-                  <button
-                    onClick={() => {
-                      spawnFeedbackAt(selectedBuildingId, `⬆ ${selectedMeta.name} Lv.${selectedState.level + 1}`, '#86efac', true);
-                      onUpgradeBuilding(selectedBuildingId);
-                    }}
-                    className="btn-gold"
-                    style={{
-                      width: '100%',
-                      padding: '8px 12px',
-                      borderRadius: 8,
-                      fontSize: 12,
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      gap: 6,
-                    }}
-                  >
-                    <ArrowUpCircle size={15} />
-                    {selectedState.level === 0 ? 'Dirikan Bangunan' : 'Upgrade (+25 Poin Kontribusi)'}
-                  </button>
-                </>
-              )}
-            </div>
+            )}
 
-            {/* Special Panel for Pendopo: Faction Membership & Contribution Rank */}
-            {selectedBuildingId === 'pendopo' && (
+            {/* Special Panel for Pendopo */}
+            {selectedBuilding.type === 'pendopo' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 <div
                   style={{
@@ -1296,7 +1441,14 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
                   </div>
                   <button
                     onClick={() => {
-                      spawnFeedbackAt('pendopo', '+65 Poin Kontribusi!', '#86efac', true);
+                      spawnFeedbackAtGrid(
+                        selectedBuilding.gx,
+                        selectedBuilding.gy,
+                        selectedBuilding.size,
+                        '+65 Kontribusi!',
+                        '#86efac',
+                        true,
+                      );
                       onDonateSupply();
                     }}
                     className="btn-gold"
@@ -1354,49 +1506,49 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
               </div>
             )}
 
-            {/* Special Panel for Pasar Desa: Direct Resource Market Trading */}
-            {selectedBuildingId === 'pasar' && selectedState.level >= 1 && (
+            {/* Special Panel for Pasar Desa */}
+            {selectedBuilding.type === 'pasar' && (
               <div style={{ background: 'rgba(212, 168, 83, 0.1)', border: '1px solid var(--border-gold)', borderRadius: 10, padding: 12 }}>
                 <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--gold-bright)', marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}>
-                  <Coins size={14} /> Perdagangan Pasar Nusantara (Lv.{selectedState.level})
+                  <Coins size={14} /> Perdagangan Pasar Nusantara (Lv.{selectedBuilding.level})
                 </div>
                 <div style={{ display: 'grid', gap: 6 }}>
                   <button
                     onClick={() => {
-                      spawnFeedbackAt('pasar', `+${75 + (selectedState.level - 1) * 10} 🪙`, '#fde047', true);
+                      spawnFeedbackAtGrid(selectedBuilding.gx, selectedBuilding.gy, selectedBuilding.size, `+${75 + (selectedBuilding.level - 1) * 10} 🪙`, '#fde047', true);
                       onTradeMarket('sell_rempah');
                     }}
                     className="btn-gold"
                     style={{ padding: '7px 10px', borderRadius: 7, fontSize: 11, textAlign: 'left' }}
                   >
-                    🌿 Jual 30 Rempah → +{75 + (selectedState.level - 1) * 10} Emas
+                    🌿 Jual 30 Rempah → +{75 + (selectedBuilding.level - 1) * 10} Emas
                   </button>
                   <button
                     onClick={() => {
-                      spawnFeedbackAt('pasar', `+${120 + (selectedState.level - 1) * 15} 🌾`, '#86efac', false);
+                      spawnFeedbackAtGrid(selectedBuilding.gx, selectedBuilding.gy, selectedBuilding.size, `+${120 + (selectedBuilding.level - 1) * 15} 🌾`, '#86efac', false);
                       onTradeMarket('buy_beras');
                     }}
                     className="btn-ghost"
                     style={{ padding: '7px 10px', borderRadius: 7, fontSize: 11, textAlign: 'left' }}
                   >
-                    🪙 Tukar 50 Emas → +{120 + (selectedState.level - 1) * 15} Beras
+                    🪙 Tukar 50 Emas → +{120 + (selectedBuilding.level - 1) * 15} Beras
                   </button>
                   <button
                     onClick={() => {
-                      spawnFeedbackAt('pasar', `+${100 + (selectedState.level - 1) * 15} 🪵`, '#fcd34d', false);
+                      spawnFeedbackAtGrid(selectedBuilding.gx, selectedBuilding.gy, selectedBuilding.size, `+${100 + (selectedBuilding.level - 1) * 15} 🪵`, '#fcd34d', false);
                       onTradeMarket('buy_kayu');
                     }}
                     className="btn-ghost"
                     style={{ padding: '7px 10px', borderRadius: 7, fontSize: 11, textAlign: 'left' }}
                   >
-                    🪙 Tukar 50 Emas → +{100 + (selectedState.level - 1) * 15} Kayu Jati
+                    🪙 Tukar 50 Emas → +{100 + (selectedBuilding.level - 1) * 15} Kayu Jati
                   </button>
                 </div>
               </div>
             )}
 
-            {/* Special Panel for Barak: Direct Troop Training */}
-            {selectedBuildingId === 'barak' && homeNode && (
+            {/* Special Panel for Barak */}
+            {selectedBuilding.type === 'barak' && homeNode && (
               <div style={{ background: 'rgba(0,0,0,0.24)', borderRadius: 10, padding: 12 }}>
                 <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--gold)', marginBottom: 6, display: 'flex', alignItems: 'center', gap: 6 }}>
                   <Shield size={14} /> Garnisun Siap Tempur ({totalTroops(homeNode.garrison)} org)

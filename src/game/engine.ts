@@ -15,6 +15,7 @@ import {
   MapNode,
   MarketTradeType,
   MovingForce,
+  PlacedVillageBuilding,
   PlayerRoleInFaction,
   PlayerVillage,
   PrasastiEntry,
@@ -25,7 +26,6 @@ import {
   ResourceType,
   UnitType,
   VillageBuildingId,
-  VillageBuildingState,
 } from './types';
 
 export const UNIT_COSTS: Record<UnitType, Partial<ResourcePool>> = {
@@ -44,6 +44,9 @@ export const UNIT_POWER: Record<UnitType, number> = {
   armada: 1.85,
 };
 
+export const VILLAGE_GRID_COLS = 14;
+export const VILLAGE_GRID_ROWS = 14;
+
 export const VILLAGE_BUILDING_META: Record<
   VillageBuildingId,
   {
@@ -55,67 +58,81 @@ export const VILLAGE_BUILDING_META: Record<
     harvestResource: ResourceType | null;
     harvestPerHourPerLevel: number;
     maxLevel: number;
+    size: 1 | 2;
+    maxCount: (pendopoLvl: number) => number;
   }
 > = {
   pendopo: {
     id: 'pendopo',
     name: 'Pendopo Agung',
     icon: '🏛️',
-    description: 'Pusat pemerintahan desamu. Naikkan ke Lv.2 (Desa) & Lv.4 (Kadipaten) serta sumbang supply fraksi.',
+    description: 'Pusat pemerintahan desamu. Naikkan ke Lv.2–5 untuk membuka slot bangunan baru!',
     baseCost: { kayu: 90, beras: 80, emas: 70 },
     harvestResource: null,
     harvestPerHourPerLevel: 0,
     maxLevel: 5,
+    size: 2,
+    maxCount: () => 1,
   },
   sawah: {
     id: 'sawah',
     name: 'Sawah Terasering',
     icon: '🌾',
-    description: 'Menghasilkan panen Beras berkala yang bisa langsung diklik panen untuk makan rakyat & pasukan.',
+    description: 'Menghasilkan panen Beras berkala. Taruh dekat Lumbung untuk +15% hasil panen!',
     baseCost: { kayu: 50, emas: 30 },
     harvestResource: 'beras',
     harvestPerHourPerLevel: 26,
     maxLevel: 5,
+    size: 2,
+    maxCount: (p) => Math.min(4, p + 1),
   },
   lumbung: {
     id: 'lumbung',
     name: 'Lumbung Padi',
     icon: '🏚️',
-    description: 'Menjaga status jalur supply desa tetap Hijau (Aman) & meningkatkan kapasitas cadangan pangan.',
+    description: 'Hub supply wilayah & memberi bonus panen ke Sawah di sekitarnya.',
     baseCost: { kayu: 75, beras: 40, emas: 40 },
     harvestResource: null,
     harvestPerHourPerLevel: 0,
     maxLevel: 5,
+    size: 2,
+    maxCount: (p) => Math.min(3, Math.ceil(p / 2) + 1),
   },
   jati: {
     id: 'jati',
     name: 'Penggergajian Jati',
     icon: '🪵',
-    description: 'Mengolah Kayu Jati untuk pembangunan desa, benteng, dan galangan kapal.',
+    description: 'Mengolah Kayu Jati untuk pembangunan tembok, desa, dan kapal.',
     baseCost: { beras: 45, emas: 35 },
     harvestResource: 'kayu',
     harvestPerHourPerLevel: 20,
     maxLevel: 5,
+    size: 2,
+    maxCount: (p) => Math.min(3, Math.ceil(p / 2) + 1),
   },
   pandai_besi: {
     id: 'pandai_besi',
     name: 'Pandai Besi & Keris',
     icon: '⚒️',
-    description: 'Menempa Besi & Belerang untuk persenjataan pasukan elit serta meriam.',
+    description: 'Menempa Besi & Belerang. Taruh dekat Barak untuk sinergi pasukan!',
     baseCost: { kayu: 80, emas: 55 },
     harvestResource: 'besi',
     harvestPerHourPerLevel: 14,
     maxLevel: 5,
+    size: 2,
+    maxCount: (p) => (p >= 3 ? 2 : 1),
   },
   pasar: {
     id: 'pasar',
     name: 'Pasar Desa',
     icon: '⚖️',
-    description: 'Perdagangan lokal menghasilkan Emas & bonus komoditas Rempah Nusantara.',
+    description: 'Menghasilkan Emas & Rempah serta membuka Perdagangan Pasar. Taruh dekat Pendopo/Dermaga (+15%).',
     baseCost: { kayu: 85, beras: 45, emas: 50 },
     harvestResource: 'emas',
     harvestPerHourPerLevel: 18,
     maxLevel: 5,
+    size: 2,
+    maxCount: (p) => (p >= 3 ? 2 : 1),
   },
   pelabuhan: {
     id: 'pelabuhan',
@@ -126,28 +143,129 @@ export const VILLAGE_BUILDING_META: Record<
     harvestResource: 'garam',
     harvestPerHourPerLevel: 14,
     maxLevel: 5,
+    size: 2,
+    maxCount: (p) => (p >= 4 ? 2 : 1),
   },
   barak: {
     id: 'barak',
     name: 'Barak Laskar',
     icon: '⚔️',
-    description: 'Melatih Infanteri, Pemanah, Kavaleri, Meriam, dan Kapal Jung untuk membantu perang fraksi.',
+    description: 'Melatih Infanteri, Pemanah, Kavaleri, Meriam, dan Kapal Jung.',
     baseCost: { kayu: 90, besi: 40, emas: 55 },
     harvestResource: null,
     harvestPerHourPerLevel: 0,
     maxLevel: 5,
+    size: 2,
+    maxCount: (p) => (p >= 3 ? 2 : 1),
   },
   benteng: {
     id: 'benteng',
-    name: 'Tembok & Menara Jaga',
+    name: 'Menara Jaga',
     icon: '🛡️',
-    description: 'Memperkuat pertahanan desa dari serangan musuh serta mengurangi dampak gempa.',
-    baseCost: { kayu: 110, besi: 60, emas: 70 },
+    description: 'Menara pantau 1×1 dengan obor yang memberi +16 Skor Pertahanan Base per level.',
+    baseCost: { kayu: 85, besi: 45, emas: 55 },
     harvestResource: null,
     harvestPerHourPerLevel: 0,
     maxLevel: 5,
+    size: 1,
+    maxCount: (p) => Math.min(6, p + 1),
+  },
+  tembok: {
+    id: 'tembok',
+    name: 'Tembok Batu Desa',
+    icon: '🧱',
+    description: 'Tembok pertahanan 1×1 yang menyambung otomatis. Lindungi Pendopo & Lumbung ala CoC!',
+    baseCost: { kayu: 18, besi: 6, emas: 8 },
+    harvestResource: null,
+    harvestPerHourPerLevel: 0,
+    maxLevel: 5,
+    size: 1,
+    maxCount: (p) => 8 + p * 8,
+  },
+  jalan: {
+    id: 'jalan',
+    name: 'Jalan Batu & Taman',
+    icon: '🪨',
+    description: 'Jalan setapak 1×1 untuk menata estetika tata kota Nusantara.',
+    baseCost: { kayu: 8, emas: 5 },
+    harvestResource: null,
+    harvestPerHourPerLevel: 0,
+    maxLevel: 1,
+    size: 1,
+    maxCount: () => 40,
   },
 };
+
+export function canPlaceOnVillageGrid(
+  placed: PlacedVillageBuilding[],
+  gx: number,
+  gy: number,
+  size: 1 | 2,
+  ignoreUid?: string,
+): boolean {
+  if (gx < 0 || gy < 0 || gx + size > VILLAGE_GRID_COLS || gy + size > VILLAGE_GRID_ROWS) {
+    return false;
+  }
+  for (const b of placed) {
+    if (ignoreUid && b.uid === ignoreUid) continue;
+    const overlapX = gx < b.gx + b.size && gx + size > b.gx;
+    const overlapY = gy < b.gy + b.size && gy + size > b.gy;
+    if (overlapX && overlapY) return false;
+  }
+  return true;
+}
+
+function centerDist(a: PlacedVillageBuilding, b: PlacedVillageBuilding): number {
+  const ax = a.gx + a.size / 2;
+  const ay = a.gy + a.size / 2;
+  const bx = b.gx + b.size / 2;
+  const by = b.gy + b.size / 2;
+  return Math.hypot(ax - bx, ay - by);
+}
+
+export function computeVillageLayoutStats(placed: PlacedVillageBuilding[]): {
+  baseDefenseScore: number;
+  adjacencyBonusPct: number;
+} {
+  let defense = 0;
+  let adjBonus = 0;
+
+  const pendopo = placed.find((b) => b.type === 'pendopo');
+  const lumbungs = placed.filter((b) => b.type === 'lumbung');
+  const markets = placed.filter((b) => b.type === 'pasar');
+  const ports = placed.filter((b) => b.type === 'pelabuhan');
+  const sawahs = placed.filter((b) => b.type === 'sawah');
+  const baraks = placed.filter((b) => b.type === 'barak');
+  const smiths = placed.filter((b) => b.type === 'pandai_besi');
+
+  for (const b of placed) {
+    if (b.type === 'tembok') {
+      const protectsCore =
+        (pendopo && centerDist(b, pendopo) <= 3.6) ||
+        lumbungs.some((l) => centerDist(b, l) <= 3.2);
+      defense += Math.round(5 * b.level * (protectsCore ? 1.3 : 1));
+    } else if (b.type === 'benteng') {
+      defense += 16 * b.level;
+    }
+  }
+
+  for (const s of sawahs) {
+    if (lumbungs.some((l) => centerDist(s, l) <= 4.2)) adjBonus += 15;
+  }
+  for (const m of markets) {
+    if ((pendopo && centerDist(m, pendopo) <= 4.2) || ports.some((p) => centerDist(m, p) <= 4.2)) {
+      adjBonus += 15;
+    }
+  }
+  for (const br of baraks) {
+    if (smiths.some((sm) => centerDist(br, sm) <= 4.2)) adjBonus += 10;
+  }
+
+  return {
+    baseDefenseScore: defense,
+    adjacencyBonusPct: Math.min(60, adjBonus),
+  };
+}
 
 export const BUILDING_COSTS: Record<BuildingType, Partial<ResourcePool>> = {
   sawah: { kayu: 60, emas: 35 },
@@ -331,22 +449,31 @@ export function createInitialState(playerFactionId: string): GameState {
   }
 
   const playerDef = FACTIONS_BY_ID[playerFactionId];
+  const starterPlaced: PlacedVillageBuilding[] = [
+    { uid: 'vb_pendopo', type: 'pendopo', gx: 6, gy: 6, size: 2, level: 1, pendingHarvest: 0 },
+    { uid: 'vb_sawah_1', type: 'sawah', gx: 2, gy: 8, size: 2, level: 1, pendingHarvest: 24 },
+    { uid: 'vb_lumbung_1', type: 'lumbung', gx: 9, gy: 5, size: 2, level: 1, pendingHarvest: 0 },
+    { uid: 'vb_jati_1', type: 'jati', gx: 2, gy: 3, size: 2, level: 1, pendingHarvest: 16 },
+    { uid: 'vb_barak_1', type: 'barak', gx: 9, gy: 8, size: 2, level: 1, pendingHarvest: 0 },
+    { uid: 'vb_pelabuhan_1', type: 'pelabuhan', gx: 11, gy: 11, size: 2, level: 1, pendingHarvest: 12 },
+    { uid: 'vb_wall_1', type: 'tembok', gx: 5, gy: 5, size: 1, level: 1, pendingHarvest: 0 },
+    { uid: 'vb_wall_2', type: 'tembok', gx: 6, gy: 5, size: 1, level: 1, pendingHarvest: 0 },
+    { uid: 'vb_wall_3', type: 'tembok', gx: 7, gy: 5, size: 1, level: 1, pendingHarvest: 0 },
+    { uid: 'vb_wall_4', type: 'tembok', gx: 8, gy: 5, size: 1, level: 1, pendingHarvest: 0 },
+    { uid: 'vb_road_1', type: 'jalan', gx: 6, gy: 8, size: 1, level: 1, pendingHarvest: 0 },
+    { uid: 'vb_road_2', type: 'jalan', gx: 7, gy: 8, size: 1, level: 1, pendingHarvest: 0 },
+    { uid: 'vb_road_3', type: 'jalan', gx: 8, gy: 8, size: 1, level: 1, pendingHarvest: 0 },
+  ];
+  const initialLayoutStats = computeVillageLayoutStats(starterPlaced);
+
   const playerVillage: PlayerVillage = {
     name: `Dusun ${playerDef.capitalName} Baru`,
     homeNodeId: playerDef.capitalNodeId,
     tier: 'dusun',
     role: 'Kepala Dusun',
-    buildings: {
-      pendopo: { id: 'pendopo', level: 1, pendingHarvest: 0 },
-      sawah: { id: 'sawah', level: 1, pendingHarvest: 22 },
-      lumbung: { id: 'lumbung', level: 1, pendingHarvest: 0 },
-      jati: { id: 'jati', level: 1, pendingHarvest: 16 },
-      pandai_besi: { id: 'pandai_besi', level: 0, pendingHarvest: 0 },
-      pasar: { id: 'pasar', level: 0, pendingHarvest: 0 },
-      pelabuhan: { id: 'pelabuhan', level: 1, pendingHarvest: 10 },
-      barak: { id: 'barak', level: 1, pendingHarvest: 0 },
-      benteng: { id: 'benteng', level: 0, pendingHarvest: 0 },
-    },
+    placedBuildings: starterPlaced,
+    baseDefenseScore: initialLayoutStats.baseDefenseScore,
+    adjacencyBonusPct: initialLayoutStats.adjacencyBonusPct,
     fellowMembers: [
       {
         id: 'fm_1',
@@ -1277,15 +1404,16 @@ function spawnRandomDisaster(state: GameState): void {
 }
 
 export function syncQuests(state: GameState): void {
-  const b = state.playerVillage.buildings;
+  const placed = state.playerVillage.placedBuildings;
+  const pendopo = placed.find((x) => x.type === 'pendopo');
+  const hasCraft = placed.some((x) => x.type === 'pandai_besi' || x.type === 'pasar');
   const ownedCount = getFactionNodes(state, state.playerFactionId).length;
   state.quests = state.quests.map((q) => {
     if (q.completed) return q;
     let done = false;
     if (q.id === 'q_harvest') done = state.stats.harvests >= 1;
-    else if (q.id === 'q_build_craft')
-      done = b.pandai_besi.level >= 1 || b.pasar.level >= 1;
-    else if (q.id === 'q_pendopo2') done = b.pendopo.level >= 2;
+    else if (q.id === 'q_build_craft') done = hasCraft;
+    else if (q.id === 'q_pendopo2') done = (pendopo?.level ?? 1) >= 2;
     else if (q.id === 'q_donate') done = state.playerVillage.totalDonatedBeras >= 100;
     else if (q.id === 'q_recruit') done = state.stats.recruits >= 1;
     else if (q.id === 'q_vote') done = state.stats.votesCast >= 1;
@@ -1298,12 +1426,6 @@ export function syncQuests(state: GameState): void {
 export function tickWorld(rawState: GameState, deltaGameMinutes: number): GameState {
   if (deltaGameMinutes <= 0 || rawState.winnerFactionId) return rawState;
 
-  // Shallow clone top-level collections for React immutability
-  const clonedVillageBuildings = {} as Record<VillageBuildingId, VillageBuildingState>;
-  for (const key of Object.keys(rawState.playerVillage.buildings) as VillageBuildingId[]) {
-    clonedVillageBuildings[key] = { ...rawState.playerVillage.buildings[key] };
-  }
-
   const nowMs = Date.now();
   const state: GameState = {
     ...rawState,
@@ -1311,7 +1433,7 @@ export function tickWorld(rawState: GameState, deltaGameMinutes: number): GameSt
     factions: { ...rawState.factions },
     playerVillage: {
       ...rawState.playerVillage,
-      buildings: clonedVillageBuildings,
+      placedBuildings: rawState.playerVillage.placedBuildings.map((b) => ({ ...b })),
     },
     movingForces: rawState.movingForces.map((m) => ({
       ...m,
@@ -1501,12 +1623,12 @@ export function tickWorld(rawState: GameState, deltaGameMinutes: number): GameSt
   runAiStep(state, deltaHours);
 
   // Player village harvest buildup & role rank sync
-  for (const key of Object.keys(state.playerVillage.buildings) as VillageBuildingId[]) {
-    const bState = state.playerVillage.buildings[key];
-    const meta = VILLAGE_BUILDING_META[key];
+  const layoutMult = 1 + state.playerVillage.adjacencyBonusPct / 100;
+  for (const bState of state.playerVillage.placedBuildings) {
+    const meta = VILLAGE_BUILDING_META[bState.type];
     if (bState.level > 0 && meta.harvestResource) {
       const cap = bState.level * 120;
-      const gain = bState.level * meta.harvestPerHourPerLevel * deltaHours;
+      const gain = bState.level * meta.harvestPerHourPerLevel * layoutMult * deltaHours;
       bState.pendingHarvest = Math.min(cap, bState.pendingHarvest + gain);
     }
   }
@@ -2168,13 +2290,197 @@ export function sendDisasterRelief(
   return { state };
 }
 
-export function upgradeVillageBuilding(
+function syncHomeMacroFromVillage(
+  state: GameState,
+  placed: PlacedVillageBuilding[],
+): void {
+  const homeNode = state.nodes[state.playerVillage.homeNodeId];
+  if (!homeNode || homeNode.ownerFactionId !== state.playerFactionId) return;
+
+  const maxLvl = (t: VillageBuildingId) =>
+    placed.reduce((mx, b) => (b.type === t ? Math.max(mx, b.level) : mx), 0);
+
+  state.nodes[homeNode.id] = {
+    ...homeNode,
+    buildings: {
+      sawah: Math.min(5, Math.max(homeNode.buildings.sawah, maxLvl('sawah'))),
+      lumbung: Math.min(5, Math.max(homeNode.buildings.lumbung, maxLvl('lumbung'))),
+      barak: Math.min(5, Math.max(homeNode.buildings.barak, maxLvl('barak'))),
+      benteng: Math.min(
+        5,
+        Math.max(
+          homeNode.buildings.benteng,
+          maxLvl('benteng') + (state.playerVillage.baseDefenseScore >= 40 ? 1 : 0),
+        ),
+      ),
+      pelabuhan: Math.min(5, Math.max(homeNode.buildings.pelabuhan, maxLvl('pelabuhan'))),
+    },
+  };
+}
+
+export function placeVillageBuilding(
   rawState: GameState,
-  buildingId: VillageBuildingId,
+  type: VillageBuildingId,
+  gx: number,
+  gy: number,
+): { state: GameState; uid?: string; error?: string } {
+  const meta = VILLAGE_BUILDING_META[type];
+  if (!meta) return { state: rawState, error: 'Jenis bangunan tidak dikenal.' };
+
+  const placed = rawState.playerVillage.placedBuildings;
+  const pendopoLvl = placed.find((b) => b.type === 'pendopo')?.level ?? 1;
+  const currentCount = placed.filter((b) => b.type === type).length;
+  const limit = meta.maxCount(pendopoLvl);
+  if (currentCount >= limit) {
+    return {
+      state: rawState,
+      error: `Batas ${meta.name} saat ini ${limit} unit. Upgrade Pendopo Agung untuk menambah slot!`,
+    };
+  }
+
+  if (!canPlaceOnVillageGrid(placed, gx, gy, meta.size)) {
+    return { state: rawState, error: 'Petak tanah tidak cukup luas atau bertumpukan dengan bangunan lain.' };
+  }
+
+  const faction = rawState.factions[rawState.playerFactionId];
+  const def = FACTIONS_BY_ID[rawState.playerFactionId];
+  const cost: Partial<ResourcePool> = {};
+  for (const [k, v] of Object.entries(meta.baseCost)) {
+    if (!v) continue;
+    cost[k as keyof ResourcePool] =
+      type === 'pelabuhan' && k === 'kayu' ? Math.round(v * def.modifiers.shipCostMult) : v;
+  }
+
+  if (!canAfford(faction.resources, cost)) {
+    return { state: rawState, error: `Resource belum cukup untuk membangun ${meta.name}.` };
+  }
+
+  const uid = nextId(`vb_${type}`);
+  const newPlaced: PlacedVillageBuilding[] = [
+    ...placed.map((b) => ({ ...b })),
+    { uid, type, gx, gy, size: meta.size, level: 1, pendingHarvest: 0 },
+  ];
+  const statsLayout = computeVillageLayoutStats(newPlaced);
+
+  const state: GameState = {
+    ...rawState,
+    nodes: { ...rawState.nodes },
+    playerVillage: {
+      ...rawState.playerVillage,
+      placedBuildings: newPlaced,
+      baseDefenseScore: statsLayout.baseDefenseScore,
+      adjacencyBonusPct: statsLayout.adjacencyBonusPct,
+    },
+    factions: {
+      ...rawState.factions,
+      [rawState.playerFactionId]: {
+        ...faction,
+        resources: { ...faction.resources },
+        contributionPoints: faction.contributionPoints + (type === 'jalan' ? 2 : type === 'tembok' ? 5 : 20),
+      },
+    },
+    stats: {
+      ...rawState.stats,
+      upgrades: rawState.stats.upgrades + 1,
+    },
+  };
+
+  spendResources(state.factions[rawState.playerFactionId].resources, cost);
+  syncHomeMacroFromVillage(state, newPlaced);
+  recomputeSupplyAndRates(state);
+  syncQuests(state);
+  addNotification(state, `${meta.icon} ${meta.name} berhasil didirikan di petak (${gx},${gy})!`, 'success');
+  return { state, uid };
+}
+
+export function moveVillageBuilding(
+  rawState: GameState,
+  uid: string,
+  gx: number,
+  gy: number,
 ): { state: GameState; error?: string } {
-  const bState = rawState.playerVillage.buildings[buildingId];
-  const meta = VILLAGE_BUILDING_META[buildingId];
-  if (!bState || !meta) return { state: rawState, error: 'Bangunan tidak ditemukan.' };
+  const placed = rawState.playerVillage.placedBuildings;
+  const target = placed.find((b) => b.uid === uid);
+  if (!target) return { state: rawState, error: 'Bangunan tidak ditemukan.' };
+
+  if (!canPlaceOnVillageGrid(placed, gx, gy, target.size, uid)) {
+    return { state: rawState, error: 'Petak tujuan terhalang bangunan lain.' };
+  }
+
+  const newPlaced = placed.map((b) => (b.uid === uid ? { ...b, gx, gy } : { ...b }));
+  const statsLayout = computeVillageLayoutStats(newPlaced);
+
+  const state: GameState = {
+    ...rawState,
+    playerVillage: {
+      ...rawState.playerVillage,
+      placedBuildings: newPlaced,
+      baseDefenseScore: statsLayout.baseDefenseScore,
+      adjacencyBonusPct: statsLayout.adjacencyBonusPct,
+    },
+  };
+  syncHomeMacroFromVillage(state, newPlaced);
+  recomputeSupplyAndRates(state);
+  addNotification(
+    state,
+    `${VILLAGE_BUILDING_META[target.type].name} dipindahkan! (Pertahanan: ${statsLayout.baseDefenseScore}, Sinergi: +${statsLayout.adjacencyBonusPct}%)`,
+    'info',
+  );
+  return { state };
+}
+
+export function demolishVillageBuilding(
+  rawState: GameState,
+  uid: string,
+): { state: GameState; error?: string } {
+  const placed = rawState.playerVillage.placedBuildings;
+  const target = placed.find((b) => b.uid === uid);
+  if (!target) return { state: rawState, error: 'Bangunan tidak ditemukan.' };
+  if (target.type === 'pendopo') {
+    return { state: rawState, error: 'Pendopo Agung tidak dapat dibongkar.' };
+  }
+
+  const meta = VILLAGE_BUILDING_META[target.type];
+  const refund: Partial<ResourcePool> = {};
+  for (const [k, v] of Object.entries(meta.baseCost)) {
+    if (v) refund[k as keyof ResourcePool] = Math.round(v * 0.5);
+  }
+
+  const newPlaced = placed.filter((b) => b.uid !== uid).map((b) => ({ ...b }));
+  const statsLayout = computeVillageLayoutStats(newPlaced);
+  const faction = rawState.factions[rawState.playerFactionId];
+  const newRes = { ...faction.resources };
+  addResources(newRes, refund);
+
+  const state: GameState = {
+    ...rawState,
+    playerVillage: {
+      ...rawState.playerVillage,
+      placedBuildings: newPlaced,
+      baseDefenseScore: statsLayout.baseDefenseScore,
+      adjacencyBonusPct: statsLayout.adjacencyBonusPct,
+    },
+    factions: {
+      ...rawState.factions,
+      [rawState.playerFactionId]: {
+        ...faction,
+        resources: newRes,
+      },
+    },
+  };
+  recomputeSupplyAndRates(state);
+  addNotification(state, `${meta.name} dibongkar (50% bahan dikembalikan).`, 'info');
+  return { state };
+}
+
+export function upgradePlacedBuilding(
+  rawState: GameState,
+  uid: string,
+): { state: GameState; error?: string } {
+  const placed = rawState.playerVillage.placedBuildings;
+  const bState = placed.find((b) => b.uid === uid);
+  if (!bState) return { state: rawState, error: 'Bangunan tidak ditemukan.' };
+  const meta = VILLAGE_BUILDING_META[bState.type];
   if (bState.level >= meta.maxLevel) {
     return { state: rawState, error: `${meta.name} sudah mencapai level maksimal (Lv.${meta.maxLevel}).` };
   }
@@ -2185,7 +2491,7 @@ export function upgradeVillageBuilding(
   for (const [k, v] of Object.entries(meta.baseCost)) {
     if (!v) continue;
     let val = Math.round(v * levelMult);
-    if (buildingId === 'pelabuhan' && k === 'kayu') {
+    if (bState.type === 'pelabuhan' && k === 'kayu') {
       val = Math.round(val * def.modifiers.shipCostMult);
     }
     cost[k as keyof ResourcePool] = val;
@@ -2197,13 +2503,11 @@ export function upgradeVillageBuilding(
   }
 
   const newLevel = bState.level + 1;
-  const clonedBuildings = {
-    ...rawState.playerVillage.buildings,
-    [buildingId]: { ...bState, level: newLevel },
-  };
+  const newPlaced = placed.map((b) => (b.uid === uid ? { ...b, level: newLevel } : { ...b }));
+  const statsLayout = computeVillageLayoutStats(newPlaced);
 
   let nextVillageTier = rawState.playerVillage.tier;
-  if (buildingId === 'pendopo') {
+  if (bState.type === 'pendopo') {
     if (newLevel >= 4) nextVillageTier = 'kadipaten';
     else if (newLevel >= 2) nextVillageTier = 'desa';
   }
@@ -2215,36 +2519,16 @@ export function upgradeVillageBuilding(
         ? `Desa ${def.capitalName} Maju`
         : rawState.playerVillage.name;
 
-  // Sync corresponding macro node building if applicable
-  const homeNode = rawState.nodes[rawState.playerVillage.homeNodeId];
-  const mappedMacro: Partial<Record<VillageBuildingId, BuildingType>> = {
-    sawah: 'sawah',
-    lumbung: 'lumbung',
-    barak: 'barak',
-    benteng: 'benteng',
-    pelabuhan: 'pelabuhan',
-  };
-  const macroKey = mappedMacro[buildingId];
-
-  const updatedNodes = { ...rawState.nodes };
-  if (homeNode && macroKey && homeNode.ownerFactionId === rawState.playerFactionId) {
-    updatedNodes[homeNode.id] = {
-      ...homeNode,
-      buildings: {
-        ...homeNode.buildings,
-        [macroKey]: Math.min(5, Math.max(homeNode.buildings[macroKey], newLevel)),
-      },
-    };
-  }
-
   const state: GameState = {
     ...rawState,
-    nodes: updatedNodes,
+    nodes: { ...rawState.nodes },
     playerVillage: {
       ...rawState.playerVillage,
       tier: nextVillageTier,
       name: newVillageName,
-      buildings: clonedBuildings,
+      placedBuildings: newPlaced,
+      baseDefenseScore: statsLayout.baseDefenseScore,
+      adjacencyBonusPct: statsLayout.adjacencyBonusPct,
     },
     factions: {
       ...rawState.factions,
@@ -2261,6 +2545,7 @@ export function upgradeVillageBuilding(
   };
 
   spendResources(state.factions[rawState.playerFactionId].resources, cost);
+  syncHomeMacroFromVillage(state, newPlaced);
   recomputeSupplyAndRates(state);
   syncQuests(state);
   addNotification(
@@ -2271,19 +2556,17 @@ export function upgradeVillageBuilding(
   return { state };
 }
 
-export function harvestVillageBuilding(
-  rawState: GameState,
-  buildingId: VillageBuildingId,
-): GameState {
-  const bState = rawState.playerVillage.buildings[buildingId];
-  const meta = VILLAGE_BUILDING_META[buildingId];
-  if (!bState || !meta || !meta.harvestResource || bState.pendingHarvest < 1) return rawState;
+export function harvestPlacedBuilding(rawState: GameState, uid: string): GameState {
+  const bState = rawState.playerVillage.placedBuildings.find((b) => b.uid === uid);
+  if (!bState) return rawState;
+  const meta = VILLAGE_BUILDING_META[bState.type];
+  if (!meta.harvestResource || bState.pendingHarvest < 1) return rawState;
 
   const amount = Math.floor(bState.pendingHarvest);
   const faction = rawState.factions[rawState.playerFactionId];
   const newResources = { ...faction.resources };
   newResources[meta.harvestResource] += amount;
-  if (buildingId === 'pasar') {
+  if (bState.type === 'pasar') {
     newResources.rempah += Math.floor(amount * 0.35);
   }
 
@@ -2291,10 +2574,9 @@ export function harvestVillageBuilding(
     ...rawState,
     playerVillage: {
       ...rawState.playerVillage,
-      buildings: {
-        ...rawState.playerVillage.buildings,
-        [buildingId]: { ...bState, pendingHarvest: bState.pendingHarvest - amount },
-      },
+      placedBuildings: rawState.playerVillage.placedBuildings.map((b) =>
+        b.uid === uid ? { ...b, pendingHarvest: b.pendingHarvest - amount } : { ...b },
+      ),
     },
     factions: {
       ...rawState.factions,
@@ -2314,8 +2596,8 @@ export function harvestVillageBuilding(
 
 export function harvestAllVillage(rawState: GameState): GameState {
   let state = rawState;
-  for (const key of Object.keys(rawState.playerVillage.buildings) as VillageBuildingId[]) {
-    state = harvestVillageBuilding(state, key);
+  for (const b of rawState.playerVillage.placedBuildings) {
+    state = harvestPlacedBuilding(state, b.uid);
   }
   syncQuests(state);
   addNotification(state, 'Semua hasil panen & produksi desa telah disimpan ke lumbung!', 'success');
@@ -2431,7 +2713,10 @@ export function tradeMarketResource(
   rawState: GameState,
   tradeType: MarketTradeType,
 ): { state: GameState; error?: string } {
-  const pasarLvl = rawState.playerVillage.buildings.pasar.level;
+  const pasarLvl = rawState.playerVillage.placedBuildings.reduce(
+    (mx, b) => (b.type === 'pasar' ? Math.max(mx, b.level) : mx),
+    0,
+  );
   if (pasarLvl < 1) {
     return { state: rawState, error: 'Bangun Pasar Desa (Lv.1) terlebih dahulu untuk berdagang.' };
   }
@@ -2525,7 +2810,7 @@ export function estimateBattleOdds(
   };
 }
 
-const SAVE_STORAGE_KEY = 'mandala_save_v1';
+const SAVE_STORAGE_KEY = 'mandala_save_v2';
 
 export function saveGameState(state: GameState): void {
   try {
@@ -2546,6 +2831,7 @@ export function loadSavedGameState(): GameState | null {
       !parsed.nodes ||
       !parsed.factions ||
       !parsed.playerVillage ||
+      !Array.isArray(parsed.playerVillage.placedBuildings) ||
       !Array.isArray(parsed.quests) ||
       !parsed.stats
     ) {
