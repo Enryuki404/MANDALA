@@ -41,7 +41,7 @@ interface NodeInspectorProps {
   onDestroyBridge: (edgeId: string) => void;
   onBuildMountainPass: (nodeId: string) => void;
   onOpenMusyawarah: () => void;
-  onEnterCity: () => void;
+  onEnterCity: (nodeId: string) => void;
 }
 
 const BUILDING_LABELS: { key: BuildingType; label: string; desc: string }[] = [
@@ -85,7 +85,6 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
   const activeDisaster = state.activeDisasters.find((d) => d.nodeId === nodeId);
 
   const isPlayerOwned = node.ownerFactionId === state.playerFactionId;
-  const isPlayerHomeNode = node.id === state.playerVillage.homeNodeId && isPlayerOwned;
   const ownerDef = node.ownerFactionId ? FACTIONS_BY_ID[node.ownerFactionId] : null;
   const rel = node.ownerFactionId
     ? getRelation(state, state.playerFactionId, node.ownerFactionId)
@@ -155,9 +154,9 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
 
       {/* Body */}
       <div style={{ padding: 14, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 14 }}>
-        {isPlayerHomeNode && (
+        {isPlayerOwned && (
           <button
-            onClick={onEnterCity}
+            onClick={() => onEnterCity(node.id)}
             className="btn-gold"
             style={{
               width: '100%',

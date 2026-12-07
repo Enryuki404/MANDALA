@@ -37,7 +37,7 @@ interface WorldMapCanvasProps {
   placementFocusRegion?: IslandRegion | null;
   focusTerritoryTrigger?: number;
   onSelectNode: (nodeId: string) => void;
-  onEnterCity: () => void;
+  onEnterCity: (nodeId: string) => void;
   onDispatchTarget: (targetNodeId: string) => void;
   onCancelDispatch: () => void;
 }
@@ -1517,11 +1517,8 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
     const hit = findNodeAt(wx, wy);
     if (!hit) return;
 
-    if (
-      hit.id === state.playerVillage.homeNodeId &&
-      hit.ownerFactionId === state.playerFactionId
-    ) {
-      onEnterCity();
+    if (hit.ownerFactionId === state.playerFactionId) {
+      onEnterCity(hit.id);
     } else {
       onSelectNode(hit.id);
     }
@@ -1939,12 +1936,13 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
                   {hoveredNode.mountainPass && <span style={{ color: '#fde68a' }}>⛰️ Celah Gunung</span>}
                 </div>
               )}
-              {hoveredNode.id === state.playerVillage.homeNodeId &&
-                hoveredNode.ownerFactionId === state.playerFactionId && (
-                  <div style={{ marginTop: 4, fontSize: 10.5, color: 'var(--gold-bright)', fontWeight: 600 }}>
-                    🏠 Klik 2x untuk masuk Desaku
-                  </div>
-                )}
+              {hoveredNode.ownerFactionId === state.playerFactionId && (
+                <div style={{ marginTop: 4, fontSize: 10.5, color: 'var(--gold-bright)', fontWeight: 600 }}>
+                  {hoveredNode.id === state.playerVillage.homeNodeId
+                    ? '🏠 Klik 2x untuk masuk Desaku'
+                    : '🏘️ Klik 2x untuk masuk kota'}
+                </div>
+              )}
             </>
           )}
         </div>

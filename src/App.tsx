@@ -29,6 +29,7 @@ import {
   getDistanceToFactionCapital,
   getEligibleStartingNodes,
   getFactionHomeRegion,
+  getOrCreateNodeVillage,
   harvestAllVillage,
   harvestPlacedBuilding,
   loadSavedGameState,
@@ -71,6 +72,7 @@ export function App() {
   const [placementSelectedNodeId, setPlacementSelectedNodeId] = useState<string | null>(null);
   const [focusTerritoryTrigger, setFocusTerritoryTrigger] = useState<number>(0);
   const [viewMode, setViewMode] = useState<'village' | 'world'>('world');
+  const [activeVillageNodeId, setActiveVillageNodeId] = useState<string | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [dispatchMode, setDispatchMode] = useState<'none' | 'army' | 'convoy'>('none');
   const [dispatchRatio, setDispatchRatio] = useState<number>(0.65);
@@ -109,6 +111,7 @@ export function App() {
     setPlacementState(preview);
     setPlacementSelectedNodeId(null);
     setViewMode('world');
+    setActiveVillageNodeId(null);
     setSelectedNodeId(null);
     setDispatchMode('none');
     setPendingBattle(null);
@@ -125,6 +128,7 @@ export function App() {
     setPlacementSelectedNodeId(null);
     setGameState(initial);
     setViewMode('world');
+    setActiveVillageNodeId(initial.playerVillage.homeNodeId);
     setSelectedNodeId(initial.playerVillage.homeNodeId);
     setDispatchMode('none');
     setPendingBattle(null);
@@ -155,6 +159,7 @@ export function App() {
     setPlacementSelectedNodeId(null);
     setGameState(savedPreview);
     setViewMode('world');
+    setActiveVillageNodeId(savedPreview.playerVillage.homeNodeId);
     setSelectedNodeId(savedPreview.playerVillage.homeNodeId);
     setDispatchMode('none');
     setPendingBattle(null);
@@ -234,6 +239,16 @@ export function App() {
     }
     prevBattleCountRef.current = gameState.battleEffects.length;
   }, [gameState?.activeDisasters.length, gameState?.battleEffects.length]);
+
+  // If the currently viewed village node stops being owned by the player, return to world map
+  useEffect(() => {
+    if (!gameState || viewMode !== 'village' || !activeVillageNodeId) return;
+    const node = gameState.nodes[activeVillageNodeId];
+    if (!node || node.ownerFactionId !== gameState.playerFactionId) {
+      setViewMode('world');
+      showToast('Wilayah yang sedang dibuka tidak lagi berada di bawah kendali fraksimu.');
+    }
+  }, [gameState, viewMode, activeVillageNodeId]);
 
   // Simulation loop driven by requestAnimationFrame
   useEffect(() => {
@@ -318,9 +333,20 @@ export function App() {
     setPendingBattle({ fromNodeId: best.fromNodeId, toNodeId: targetNodeId, ratio: dispatchRatio });
   };
 
-  const handleEnterVillage = () => {
-    if (isPlacementPhase) return;
+  const handleEnterVillage = (targetNodeId?: string) => {
+    if (isPlacementPhase || !gameState) return;
+    const nodeId = targetNodeId ?? gameState.playerVillage.homeNodeId;
+    const { state: nextState, village } = getOrCreateNodeVillage(gameState, nodeId);
+    if (!village) {
+      showToast('Hanya wilayah milik fraksimu yang bisa dimasuki.');
+      return;
+    }
     playClick();
+    if (nextState !== gameState) {
+      setGameState(nextState);
+      saveGameState(nextState);
+    }
+    setActiveVillageNodeId(nodeId);
     setDispatchMode('none');
     setViewMode('village');
   };
@@ -450,50 +476,54 @@ export function App() {
       )}
 
       <main style={{ position: 'relative', flex: 1, minHeight: 0 }}>
-        {!isPlacementPhase && gameState && viewMode === 'village' ? (
-          <VillageViewCanvas
-            state={gameState}
-            onUpgradeBuilding={(uid) =>
-              handleActionResult(upgradePlacedBuilding(gameState, uid), playUpgrade)
-            }
-            onHarvestBuilding={(uid) => {
-              playHarvest();
-              setGameState((s) => (s ? harvestPlacedBuilding(s, uid) : s));
-            }}
-            onHarvestAll={() => {
-              playHarvest();
-              setGameState((s) => (s ? harvestAllVillage(s) : s));
-            }}
-            onPlaceBuilding={(type, gx, gy) => {
-              const res = placeVillageBuilding(gameState, type, gx, gy);
-              handleActionResult(res, playUpgrade);
-              return { ok: !res.error, uid: res.uid };
-            }}
-            onMoveBuilding={(uid, gx, gy) => {
-              const res = moveVillageBuilding(gameState, uid, gx, gy);
-              handleActionResult(res, playClick);
-              return !res.error;
-            }}
-            onDemolishBuilding={(uid) => {
-              const res = demolishVillageBuilding(gameState, uid);
-              handleActionResult(res, playClick);
-              return !res.error;
-            }}
-            onDonateSupply={() =>
-              handleActionResult(donateSupplyToFaction(gameState), playQuestClaim)
-            }
-            onTradeMarket={(t) =>
-              handleActionResult(tradeMarketResource(gameState, t), playHarvest)
-            }
-            onRecruitHome={(u, amt) =>
-              handleActionResult(
-                recruitTroops(gameState, gameState.playerVillage.homeNodeId, u, amt),
-                playRecruit,
-              )
-            }
-            onOpenMusyawarah={() => setOpenModal('musyawarah')}
-          />
-        ) : (
+        {!isPlacementPhase && gameState && viewMode === 'village' ? (() => {
+          const currentVillageNodeId = activeVillageNodeId ?? gameState.playerVillage.homeNodeId;
+          return (
+            <VillageViewCanvas
+              state={gameState}
+              nodeId={currentVillageNodeId}
+              onUpgradeBuilding={(uid) =>
+                handleActionResult(upgradePlacedBuilding(gameState, uid, currentVillageNodeId), playUpgrade)
+              }
+              onHarvestBuilding={(uid) => {
+                playHarvest();
+                setGameState((s) => (s ? harvestPlacedBuilding(s, uid, currentVillageNodeId) : s));
+              }}
+              onHarvestAll={() => {
+                playHarvest();
+                setGameState((s) => (s ? harvestAllVillage(s, currentVillageNodeId) : s));
+              }}
+              onPlaceBuilding={(type, gx, gy) => {
+                const res = placeVillageBuilding(gameState, type, gx, gy, currentVillageNodeId);
+                handleActionResult(res, playUpgrade);
+                return { ok: !res.error, uid: res.uid };
+              }}
+              onMoveBuilding={(uid, gx, gy) => {
+                const res = moveVillageBuilding(gameState, uid, gx, gy, currentVillageNodeId);
+                handleActionResult(res, playClick);
+                return !res.error;
+              }}
+              onDemolishBuilding={(uid) => {
+                const res = demolishVillageBuilding(gameState, uid, currentVillageNodeId);
+                handleActionResult(res, playClick);
+                return !res.error;
+              }}
+              onDonateSupply={() =>
+                handleActionResult(donateSupplyToFaction(gameState), playQuestClaim)
+              }
+              onTradeMarket={(t) =>
+                handleActionResult(tradeMarketResource(gameState, t, currentVillageNodeId), playHarvest)
+              }
+              onRecruitHome={(u, amt) =>
+                handleActionResult(
+                  recruitTroops(gameState, currentVillageNodeId, u, amt),
+                  playRecruit,
+                )
+              }
+              onOpenMusyawarah={() => setOpenModal('musyawarah')}
+            />
+          );
+        })() : (
           <WorldMapCanvas
             state={activeState}
             selectedNodeId={isPlacementPhase ? placementSelectedNodeId : selectedNodeId}
@@ -538,9 +568,15 @@ export function App() {
             quests={gameState.quests}
             onClaim={(qid) => handleActionResult(claimQuestReward(gameState, qid), playQuestClaim)}
             onNavigateTarget={(target) => {
-              playClick();
-              if (target === 'musyawarah') setOpenModal('musyawarah');
-              else setViewMode(target);
+              if (target === 'musyawarah') {
+                playClick();
+                setOpenModal('musyawarah');
+              } else if (target === 'village') {
+                handleEnterVillage(gameState.playerVillage.homeNodeId);
+              } else {
+                playClick();
+                setViewMode(target);
+              }
             }}
           />
         )}
@@ -549,9 +585,13 @@ export function App() {
         {!isPlacementPhase && gameState && (
           <button
             onClick={() => {
-              playClick();
-              setDispatchMode('none');
-              setViewMode((v) => (v === 'village' ? 'world' : 'village'));
+              if (viewMode === 'village') {
+                playClick();
+                setDispatchMode('none');
+                setViewMode('world');
+              } else {
+                handleEnterVillage(gameState.playerVillage.homeNodeId);
+              }
             }}
             className="btn-gold"
             style={{

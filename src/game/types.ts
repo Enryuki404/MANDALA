@@ -291,6 +291,12 @@ export interface FellowVillager {
   contribution: number;
 }
 
+export interface NodeVillageData {
+  nodeId: string;
+  name: string;
+  placedBuildings: PlacedVillageBuilding[];
+}
+
 export interface PlayerVillage {
   name: string;
   homeNodeId: string;
@@ -348,6 +354,7 @@ export interface GameState {
   edges: MapEdge[];
   factions: Record<string, FactionState>;
   playerVillage: PlayerVillage;
+  nodeVillages: Record<string, NodeVillageData>;
   movingForces: MovingForce[];
   relations: Record<string, DiplomaticRelation>;
   wars: WarDeclaration[];

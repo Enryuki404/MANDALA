@@ -21,6 +21,7 @@ import {
   VILLAGE_BUILDING_META,
   VILLAGE_GRID_COLS,
   VILLAGE_GRID_ROWS,
+  computeVillageLayoutStats,
   getVillageBuildingTerrainInfo,
   getVillageHarvestBreakdown,
   getVillagePlacementIssue,
@@ -46,6 +47,7 @@ import {
 
 interface VillageViewCanvasProps {
   state: GameState;
+  nodeId: string;
   onUpgradeBuilding: (uid: string) => void;
   onHarvestBuilding: (uid: string) => void;
   onHarvestAll: () => void;
@@ -586,6 +588,7 @@ function drawIsoWallSegment(
 
 export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
   state,
+  nodeId,
   onUpgradeBuilding,
   onHarvestBuilding,
   onHarvestAll,
@@ -602,15 +605,45 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
   const terrainCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const buildingSpritesRef = useRef<Partial<Record<VillageBuildingId, HTMLCanvasElement>>>({});
 
+  const villageData = state.nodeVillages?.[nodeId];
+  const placedBuildings = villageData?.placedBuildings ?? [];
+  const isHomeNode = nodeId === state.playerVillage.homeNodeId;
+  const targetNode = state.nodes[nodeId];
+  const targetDisaster = state.activeDisasters.find((d) => d.nodeId === nodeId);
+  const layoutStats = useMemo(
+    () => computeVillageLayoutStats(placedBuildings),
+    [placedBuildings],
+  );
+
   const [toolMode, setToolMode] = useState<'select' | 'build' | 'move'>('select');
   const [buildType, setBuildType] = useState<VillageBuildingId>('tembok');
-  const [selectedUid, setSelectedUid] = useState<string | null>('vb_pendopo');
+  const [selectedUid, setSelectedUid] = useState<string | null>(
+    () => placedBuildings.find((b) => b.type === 'pendopo')?.uid ?? null,
+  );
   const [movingUid, setMovingUid] = useState<string | null>(null);
   const [hoverTile, setHoverTile] = useState<{ gx: number; gy: number } | null>(null);
   const [hoveredBuildingUid, setHoveredBuildingUid] = useState<string | null>(null);
 
   const [userZoom, setUserZoom] = useState(1);
   const [panOffset, setPanOffset] = useState({ x: 0, y: 0 });
+
+  const nodeIdRef = useRef(nodeId);
+  nodeIdRef.current = nodeId;
+  const stateRef = useRef(state);
+  stateRef.current = state;
+
+  useEffect(() => {
+    const pendopo = stateRef.current.nodeVillages?.[nodeId]?.placedBuildings.find(
+      (b) => b.type === 'pendopo',
+    );
+    setSelectedUid(pendopo?.uid ?? null);
+    setToolMode('select');
+    setMovingUid(null);
+    setHoverTile(null);
+    setHoveredBuildingUid(null);
+    setUserZoom(1);
+    setPanOffset({ x: 0, y: 0 });
+  }, [nodeId]);
 
   const zoomRef = useRef(userZoom);
   zoomRef.current = userZoom;
@@ -670,13 +703,11 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
     }
   };
 
-  const stateRef = useRef(state);
-  stateRef.current = state;
   const transformRef = useRef({ scale: 1, offsetX: 0, offsetY: 0 });
 
   const occupiedTilesKey = useMemo(() => {
     const keys: string[] = [];
-    for (const b of state.playerVillage.placedBuildings) {
+    for (const b of placedBuildings) {
       for (let dx = 0; dx < b.size; dx++) {
         for (let dy = 0; dy < b.size; dy++) {
           keys.push(`${b.gx + dx},${b.gy + dy}`);
@@ -685,7 +716,7 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
     }
     keys.sort();
     return keys.join('|');
-  }, [state.playerVillage.placedBuildings]);
+  }, [placedBuildings]);
 
   useEffect(() => {
     const occupied = new Set<string>(occupiedTilesKey ? occupiedTilesKey.split('|') : []);
@@ -753,8 +784,10 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
       transformRef.current = { scale, offsetX, offsetY };
 
       const s = stateRef.current;
+      const activeNodeId = nodeIdRef.current;
+      const activePlaced = s.nodeVillages?.[activeNodeId]?.placedBuildings ?? [];
       const def = FACTIONS_BY_ID[s.playerFactionId];
-      const homeDisaster = s.activeDisasters.find((d) => d.nodeId === s.playerVillage.homeNodeId);
+      const activeDisaster = s.activeDisasters.find((d) => d.nodeId === activeNodeId);
       const isNight = s.hour >= 19 || s.hour < 6;
       const ui = uiRef.current;
 
@@ -776,7 +809,7 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
       // 2. Clean Isometric Placement Grid Overlay (ONLY shown in Build or active Move mode)
       const movingObjForGrid =
         ui.toolMode === 'move' && ui.movingUid
-          ? s.playerVillage.placedBuildings.find((x) => x.uid === ui.movingUid)
+          ? activePlaced.find((x) => x.uid === ui.movingUid)
           : undefined;
       const showPlacementGrid = ui.toolMode === 'build' || Boolean(movingObjForGrid);
 
@@ -796,7 +829,7 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
         for (let py = 0; py <= VILLAGE_GRID_ROWS - activeSize; py++) {
           for (let px = 0; px <= VILLAGE_GRID_COLS - activeSize; px++) {
             const issue = getVillagePlacementIssue(
-              s.playerVillage.placedBuildings,
+              activePlaced,
               activeType,
               px,
               py,
@@ -854,13 +887,13 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
       if (ui.hoverTile && (ui.toolMode === 'build' || (ui.toolMode === 'move' && ui.movingUid))) {
         const movingObj =
           ui.toolMode === 'move'
-            ? s.playerVillage.placedBuildings.find((x) => x.uid === ui.movingUid)
+            ? activePlaced.find((x) => x.uid === ui.movingUid)
             : undefined;
         const ghostType: VillageBuildingId = ui.toolMode === 'build' ? ui.buildType : movingObj?.type ?? 'tembok';
         const ghostSize: 1 | 2 =
           ui.toolMode === 'build' ? VILLAGE_BUILDING_META[ui.buildType].size : movingObj?.size ?? 1;
         const issue = getVillagePlacementIssue(
-          s.playerVillage.placedBuildings,
+          activePlaced,
           ghostType,
           ui.hoverTile.gx,
           ui.hoverTile.gy,
@@ -905,7 +938,7 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
       }
 
       // 6. Depth-sorted Isometric Buildings (Painter's Algorithm)
-      const sorted = [...s.playerVillage.placedBuildings].sort((a, b) => {
+      const sorted = [...activePlaced].sort((a, b) => {
         if (a.type === 'jalan' && b.type !== 'jalan') return -1;
         if (b.type === 'jalan' && a.type !== 'jalan') return 1;
         return a.gx + a.gy + a.size - (b.gx + b.gy + b.size);
@@ -939,7 +972,7 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
         if (b.type === 'jalan') {
           drawIsoRoadTile(ctx, b.gx, b.gy);
         } else if (b.type === 'tembok') {
-          drawIsoWallSegment(ctx, b, s.playerVillage.placedBuildings);
+          drawIsoWallSegment(ctx, b, activePlaced);
         } else {
           // Painted 2.5D Sprite Building centered on its 1x1 or 2x2 diamond
           const sprite = buildingSpritesRef.current[b.type];
@@ -1014,9 +1047,9 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
 
           // Garrison count badge on Barak
           if (b.type === 'barak') {
-            const home = s.nodes[s.playerVillage.homeNodeId];
-            if (home) {
-              const troopsCount = totalTroops(home.garrison);
+            const activeNode = s.nodes[activeNodeId];
+            if (activeNode) {
+              const troopsCount = totalTroops(activeNode.garrison);
               ctx.fillStyle = 'rgba(153, 27, 27, 0.92)';
               ctx.beginPath();
               ctx.roundRect(center.sx - 25, center.sy - 54, 50, 16, 99);
@@ -1120,7 +1153,7 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
         ctx.stroke();
       }
 
-      if (homeDisaster) {
+      if (activeDisaster) {
         ctx.fillStyle = 'rgba(234, 88, 12, 0.16)';
         ctx.fillRect(0, 0, VILLAGE_VW, VILLAGE_VH);
       }
@@ -1146,7 +1179,7 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
 
   const findBuildingAtTile = (gx: number, gy: number): PlacedVillageBuilding | null => {
     // Check non-road buildings first so walls/buildings above roads win selection
-    const candidates = [...state.playerVillage.placedBuildings].sort((a, b) =>
+    const candidates = [...placedBuildings].sort((a, b) =>
       a.type === 'jalan' && b.type !== 'jalan' ? 1 : -1,
     );
     for (const b of candidates) {
@@ -1215,7 +1248,7 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
           setSelectedUid(hitB.uid);
         }
       } else {
-        const movedB = state.playerVillage.placedBuildings.find((b) => b.uid === movingUid);
+        const movedB = placedBuildings.find((b) => b.uid === movingUid);
         const ok = onMoveBuilding(movingUid, gx, gy);
         if (ok && movedB) {
           spawnFeedbackAtGrid(gx, gy, movedB.size, 'Dipindahkan!', '#93c5fd', true);
@@ -1255,20 +1288,18 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
   };
 
   const totalPendingHarvest = Math.floor(
-    state.playerVillage.placedBuildings.reduce((sum, b) => sum + b.pendingHarvest, 0),
+    placedBuildings.reduce((sum, b) => sum + b.pendingHarvest, 0),
   );
   const pendopoLevel =
-    state.playerVillage.placedBuildings.find((b) => b.type === 'pendopo')?.level ?? 1;
+    placedBuildings.find((b) => b.type === 'pendopo')?.level ?? 1;
   const selectedBuilding =
-    state.playerVillage.placedBuildings.find((b) => b.uid === selectedUid) ?? null;
+    placedBuildings.find((b) => b.uid === selectedUid) ?? null;
   const selectedMeta = selectedBuilding ? VILLAGE_BUILDING_META[selectedBuilding.type] : null;
 
   const playerFactionDef = FACTIONS_BY_ID[state.playerFactionId];
   const playerFactionState = state.factions[state.playerFactionId];
-  const homeNode = state.nodes[state.playerVillage.homeNodeId];
-  const homeDisaster = state.activeDisasters.find(
-    (d) => d.nodeId === state.playerVillage.homeNodeId,
-  );
+  const villageDisplayName = villageData?.name ?? targetNode?.name ?? state.playerVillage.name;
+  const nodeDisplayName = targetNode?.name ?? nodeId;
 
   const rankedMembers = [
     ...state.playerVillage.fellowMembers,
@@ -1337,31 +1368,46 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
       >
         <span style={{ fontSize: 22 }}>{playerFactionDef.crest}</span>
         <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <span style={{ fontWeight: 700, fontSize: 14, color: 'var(--gold-bright)' }}>
-              {state.playerVillage.name}
+              {villageDisplayName}
             </span>
-            {homeNode && (
+            {!isHomeNode && (
+              <span
+                style={{
+                  fontSize: 10,
+                  fontWeight: 700,
+                  padding: '2px 7px',
+                  borderRadius: 6,
+                  background: 'rgba(56, 189, 248, 0.18)',
+                  border: '1px solid rgba(56, 189, 248, 0.55)',
+                  color: '#bae6fd',
+                }}
+              >
+                Bukan Desa Utama
+              </span>
+            )}
+            {targetNode && (
               <span
                 style={{
                   fontSize: 10,
                   padding: '2px 7px',
                   borderRadius: 6,
-                  background: `${TERRAIN_DEFS[homeNode.terrain].color}33`,
-                  border: `1px solid ${TERRAIN_DEFS[homeNode.terrain].color}88`,
+                  background: `${TERRAIN_DEFS[targetNode.terrain].color}33`,
+                  border: `1px solid ${TERRAIN_DEFS[targetNode.terrain].color}88`,
                   color: '#f8fafc',
                 }}
               >
-                {TERRAIN_DEFS[homeNode.terrain].icon} {TERRAIN_DEFS[homeNode.terrain].name}
-                {homeNode.riverside ? ' • 〰️ Tepi Sungai' : ''}
+                {TERRAIN_DEFS[targetNode.terrain].icon} {TERRAIN_DEFS[targetNode.terrain].name}
+                {targetNode.riverside ? ' • 〰️ Tepi Sungai' : ''}
               </span>
             )}
           </div>
           <div style={{ fontSize: 11, color: 'var(--parchment-muted)' }}>
-            {playerFactionDef.name} • Jabatan:{' '}
+            Node: <strong style={{ color: '#e2e8f0' }}>{nodeDisplayName}</strong> • {playerFactionDef.name} • Jabatan:{' '}
             <strong style={{ color: '#86efac' }}>{state.playerVillage.role}</strong> • 🛡️ Base{' '}
-            <strong style={{ color: '#93c5fd' }}>{state.playerVillage.baseDefenseScore}</strong> • ✨
-            Sinergi <strong style={{ color: '#fde047' }}>+{state.playerVillage.adjacencyBonusPct}%</strong>
+            <strong style={{ color: '#93c5fd' }}>{layoutStats.baseDefenseScore}</strong> • ✨
+            Sinergi <strong style={{ color: '#fde047' }}>+{layoutStats.adjacencyBonusPct}%</strong>
           </div>
         </div>
       </div>
@@ -1386,7 +1432,7 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
         >
           {BUILD_CATALOG_ORDER.map((id) => {
             const meta = VILLAGE_BUILDING_META[id];
-            const count = state.playerVillage.placedBuildings.filter((b) => b.type === id).length;
+            const count = placedBuildings.filter((b) => b.type === id).length;
             const limit = meta.maxCount(pendopoLevel);
             const active = buildType === id;
             const costStr = Object.entries(meta.baseCost)
@@ -1519,7 +1565,7 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
         {totalPendingHarvest >= 5 && (
           <button
             onClick={() => {
-              for (const b of state.playerVillage.placedBuildings) {
+              for (const b of placedBuildings) {
                 const m = VILLAGE_BUILDING_META[b.type];
                 if (b.pendingHarvest >= 1 && m.harvestResource) {
                   spawnFeedbackAtGrid(
@@ -1574,7 +1620,7 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
       )}
 
       {/* Disaster Banner */}
-      {homeDisaster && (
+      {targetDisaster && (
         <div
           style={{
             position: 'absolute',
@@ -1590,7 +1636,7 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
             maxWidth: 360,
           }}
         >
-          🌋 <strong>{homeDisaster.name}</strong> melanda wilayah fraksimu! Buka Peta Nusantara untuk kirim Bantuan Darurat.
+          🌋 <strong>{targetDisaster.name}</strong> melanda wilayah ini! Buka Peta Nusantara untuk kirim Bantuan Darurat.
         </div>
       )}
 
@@ -1668,9 +1714,9 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
               )}
             </div>
 
-            {/* Production & Harvest Info (with home terrain + local tile breakdown) */}
+            {/* Production & Harvest Info (with node terrain + local tile breakdown) */}
             {selectedMeta.harvestResource && (() => {
-              const bd = getVillageHarvestBreakdown(state, selectedBuilding);
+              const bd = getVillageHarvestBreakdown(state, selectedBuilding, nodeId);
               return (
                 <div
                   style={{
@@ -1755,10 +1801,10 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
                         </strong>
                       </div>
                     )}
-                    {state.playerVillage.adjacencyBonusPct > 0 && (
+                    {layoutStats.adjacencyBonusPct > 0 && (
                       <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                         <span style={{ color: 'var(--parchment-muted)' }}>Sinergi Tata Desa</span>
-                        <strong style={{ color: '#fde047' }}>+{state.playerVillage.adjacencyBonusPct}%</strong>
+                        <strong style={{ color: '#fde047' }}>+{layoutStats.adjacencyBonusPct}%</strong>
                       </div>
                     )}
                   </div>
@@ -1791,27 +1837,27 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
               );
             })()}
 
-            {/* Home Location Terrain Production Summary (shown on Pendopo) */}
-            {selectedBuilding.type === 'pendopo' && homeNode && (
+            {/* Node Location Terrain Production Summary (shown on Pendopo) */}
+            {selectedBuilding.type === 'pendopo' && targetNode && (
               <div
                 style={{
                   background: 'rgba(5, 20, 17, 0.72)',
-                  border: `1px solid ${TERRAIN_DEFS[homeNode.terrain].color}66`,
+                  border: `1px solid ${TERRAIN_DEFS[targetNode.terrain].color}66`,
                   borderRadius: 10,
                   padding: 10,
                   fontSize: 11,
                 }}
               >
                 <div style={{ fontWeight: 700, color: 'var(--gold-bright)', marginBottom: 4 }}>
-                  {TERRAIN_DEFS[homeNode.terrain].icon} Bonus/Penalti Terrain Desa ({TERRAIN_DEFS[homeNode.terrain].name})
+                  {TERRAIN_DEFS[targetNode.terrain].icon} Bonus/Penalti Terrain Desa ({TERRAIN_DEFS[targetNode.terrain].name})
                 </div>
-                {getNodeProductionModLines(homeNode).length === 0 ? (
+                {getNodeProductionModLines(targetNode).length === 0 ? (
                   <div style={{ color: 'var(--parchment-muted)', fontSize: 10.5 }}>
                     Produksi normal (0%) di lokasi ini.
                   </div>
                 ) : (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                    {getNodeProductionModLines(homeNode).map((m, i) => (
+                    {getNodeProductionModLines(targetNode).map((m, i) => (
                       <div key={i} style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10.5 }}>
                         <span style={{ color: 'var(--parchment-muted)' }}>
                           {RESOURCE_ICON[m.resource]} {RESOURCE_LABEL[m.resource]} ({m.label})
@@ -1999,10 +2045,10 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
             )}
 
             {/* Special Panel for Barak */}
-            {selectedBuilding.type === 'barak' && homeNode && (
+            {selectedBuilding.type === 'barak' && targetNode && (
               <div style={{ background: 'rgba(0,0,0,0.24)', borderRadius: 10, padding: 12 }}>
                 <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--gold)', marginBottom: 6, display: 'flex', alignItems: 'center', gap: 6 }}>
-                  <Shield size={14} /> Garnisun Siap Tempur ({totalTroops(homeNode.garrison)} org)
+                  <Shield size={14} /> Garnisun Siap Tempur ({totalTroops(targetNode.garrison)} org)
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                   {UNIT_BUTTONS.map((u) => {
