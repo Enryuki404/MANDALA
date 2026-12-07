@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
-import { Crown, Globe, Handshake, Home, Shield } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowLeft, Crown, Globe, Handshake, Home, Shield, Sparkles } from 'lucide-react';
 import { BattlePreviewModal } from './components/BattlePreviewModal';
 import { DiplomacyPrasastiModal } from './components/DiplomacyPrasastiModal';
 import { FactionSelectScreen } from './components/FactionSelectScreen';
 import { MusyawarahModal } from './components/MusyawarahModal';
 import { NodeInspector } from './components/NodeInspector';
+import { PlacementConfirmPanel } from './components/PlacementConfirmPanel';
 import { QuestTracker } from './components/QuestTracker';
 import { TopHud } from './components/TopHud';
 import { VillageViewCanvas } from './components/VillageViewCanvas';
@@ -18,11 +19,16 @@ import {
   claimQuestReward,
   clearSavedGameState,
   createInitialState,
+  createPlacementPreviewState,
   demolishVillageBuilding,
   destroyBridge,
   dispatchArmy,
   donateSupplyToFaction,
   findBestAttackSource,
+  findNearestEligibleStartingNode,
+  getDistanceToFactionCapital,
+  getEligibleStartingNodes,
+  getFactionHomeRegion,
   harvestAllVillage,
   harvestPlacedBuilding,
   loadSavedGameState,
@@ -61,6 +67,9 @@ import { GameState } from './game/types';
 export function App() {
   const [savedPreview, setSavedPreview] = useState<GameState | null>(() => loadSavedGameState());
   const [gameState, setGameState] = useState<GameState | null>(null);
+  const [placementState, setPlacementState] = useState<GameState | null>(null);
+  const [placementSelectedNodeId, setPlacementSelectedNodeId] = useState<string | null>(null);
+  const [focusTerritoryTrigger, setFocusTerritoryTrigger] = useState<number>(0);
   const [viewMode, setViewMode] = useState<'village' | 'world'>('world');
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [dispatchMode, setDispatchMode] = useState<'none' | 'army' | 'convoy'>('none');
@@ -92,22 +101,58 @@ export function App() {
     if (!next) playClick();
   };
 
+  // New game enters placement phase first (no ticks yet)
   const handleStartSeason = (factionId: string) => {
-    playUpgrade();
-    const initial = createInitialState(factionId);
-    saveGameState(initial);
-    setSavedPreview(initial);
-    setGameState(initial);
+    playClick();
+    const preview = createPlacementPreviewState(factionId);
+    setGameState(null);
+    setPlacementState(preview);
+    setPlacementSelectedNodeId(null);
     setViewMode('world');
-    setSelectedNodeId(FACTIONS_BY_ID[factionId].capitalNodeId);
+    setSelectedNodeId(null);
     setDispatchMode('none');
     setPendingBattle(null);
     setOpenModal('none');
   };
 
+  const handleConfirmStartingNode = (nodeId: string) => {
+    if (!placementState) return;
+    playUpgrade();
+    const initial = createInitialState(placementState.playerFactionId, nodeId);
+    saveGameState(initial);
+    setSavedPreview(initial);
+    setPlacementState(null);
+    setPlacementSelectedNodeId(null);
+    setGameState(initial);
+    setViewMode('world');
+    setSelectedNodeId(initial.playerVillage.homeNodeId);
+    setDispatchMode('none');
+    setPendingBattle(null);
+    setOpenModal('none');
+    setFocusTerritoryTrigger((n) => n + 1);
+  };
+
+  const handleAutoPickStartingNode = () => {
+    if (!placementState) return;
+    const nearest = findNearestEligibleStartingNode(placementState, placementState.playerFactionId);
+    if (!nearest) {
+      showToast('Tidak ada wilayah netral yang layak di region asal fraksi ini.');
+      return;
+    }
+    handleConfirmStartingNode(nearest.id);
+  };
+
+  const handleCancelPlacement = () => {
+    playClick();
+    setPlacementState(null);
+    setPlacementSelectedNodeId(null);
+  };
+
   const handleResumeSaved = () => {
     if (!savedPreview) return;
     playClick();
+    setPlacementState(null);
+    setPlacementSelectedNodeId(null);
     setGameState(savedPreview);
     setViewMode('world');
     setSelectedNodeId(savedPreview.playerVillage.homeNodeId);
@@ -120,6 +165,44 @@ export function App() {
     clearSavedGameState();
     setSavedPreview(null);
   };
+
+  const placementHomeRegion = useMemo(
+    () =>
+      placementState
+        ? getFactionHomeRegion(placementState.nodes, placementState.playerFactionId)
+        : null,
+    [placementState],
+  );
+
+  const eligibleStartingNodes = useMemo(
+    () =>
+      placementState
+        ? getEligibleStartingNodes(placementState.nodes, placementState.playerFactionId)
+        : [],
+    [placementState],
+  );
+
+  const eligibleNodeIds = useMemo(
+    () => new Set(eligibleStartingNodes.map((n) => n.id)),
+    [eligibleStartingNodes],
+  );
+
+  const placementSelectedNode =
+    placementState && placementSelectedNodeId
+      ? placementState.nodes[placementSelectedNodeId] ?? null
+      : null;
+
+  const placementDistanceInfo = useMemo(
+    () =>
+      placementState && placementSelectedNodeId
+        ? getDistanceToFactionCapital(
+            placementState,
+            placementState.playerFactionId,
+            placementSelectedNodeId,
+          )
+        : null,
+    [placementState, placementSelectedNodeId],
+  );
 
   // Auto-save every 4 seconds while playing
   const latestStateRef = useRef<GameState | null>(null);
@@ -182,7 +265,10 @@ export function App() {
     return () => cancelAnimationFrame(rafId);
   }, [Boolean(gameState), gameState?.speed]);
 
-  if (!gameState) {
+  const isPlacementPhase = Boolean(placementState);
+  const activeState = placementState ?? gameState;
+
+  if (!activeState) {
     return (
       <FactionSelectScreen
         savedGame={savedPreview}
@@ -207,7 +293,7 @@ export function App() {
   };
 
   const handleDispatchTarget = (targetNodeId: string) => {
-    if (!selectedNodeId) return;
+    if (!gameState || !selectedNodeId) return;
     if (dispatchMode === 'army') {
       const targetNode = gameState.nodes[targetNodeId];
       if (targetNode && targetNode.ownerFactionId !== gameState.playerFactionId) {
@@ -223,6 +309,7 @@ export function App() {
   };
 
   const handleAttackFromNearest = (targetNodeId: string) => {
+    if (!gameState) return;
     const best = findBestAttackSource(gameState, targetNodeId, dispatchRatio);
     if (!best) {
       showToast('Tidak ada wilayah dengan cukup pasukan untuk dikirim.');
@@ -232,49 +319,138 @@ export function App() {
   };
 
   const handleEnterVillage = () => {
+    if (isPlacementPhase) return;
     playClick();
     setDispatchMode('none');
     setViewMode('village');
   };
 
-  const activeBattlePreview = pendingBattle
-    ? previewBattle(gameState, pendingBattle.fromNodeId, pendingBattle.toNodeId, pendingBattle.ratio)
-    : null;
+  const activeBattlePreview =
+    gameState && pendingBattle
+      ? previewBattle(gameState, pendingBattle.fromNodeId, pendingBattle.toNodeId, pendingBattle.ratio)
+      : null;
 
-  const latestNotif = gameState.notifications[0];
+  const latestNotif = gameState?.notifications[0];
+  const placementFactionDef = placementState
+    ? FACTIONS_BY_ID[placementState.playerFactionId]
+    : null;
 
   return (
     <div style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-      <TopHud
-        state={gameState}
-        viewMode={viewMode}
-        showSupplyOverlay={showSupplyOverlay}
-        muted={muted}
-        onToggleMute={handleToggleMute}
-        onChangeSpeed={(speed) => setGameState((s) => (s ? { ...s, speed } : s))}
-        onJumpToSiege={() => {
-          playClick();
-          setGameState((s) => (s ? advanceToNextSiegeWindow(s) : s));
-          showToast('Waktu dipercepat ke Siege Window (19.00 WIB)!');
-        }}
-        onToggleSupply={() => setShowSupplyOverlay((v) => !v)}
-        onOpenMusyawarah={() => {
-          playClick();
-          setOpenModal('musyawarah');
-        }}
-        onOpenDiplomacy={() => {
-          playClick();
-          setOpenModal('diplomasi');
-        }}
-        onUpgradeTier={() => handleActionResult(upgradeFactionTier(gameState), playUpgrade)}
-        onFocusDisaster={(nid) => {
-          setViewMode('world');
-          setSelectedNodeId(nid);
-        }}
-      />
+      {isPlacementPhase && placementFactionDef ? (
+        <header
+          className="panel-surface"
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 12,
+            padding: '10px 16px',
+            borderLeft: 'none',
+            borderRight: 'none',
+            borderTop: 'none',
+            zIndex: 30,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <div
+              style={{
+                width: 38,
+                height: 38,
+                borderRadius: 10,
+                background: placementFactionDef.color,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                fontSize: 20,
+                border: '1.5px solid #fde68a',
+              }}
+            >
+              {placementFactionDef.crest}
+            </div>
+            <div>
+              <div style={{ fontSize: 10, color: 'var(--gold)', fontWeight: 700, letterSpacing: '0.08em' }}>
+                FASE PENEMPATAN DESA AWAL • {placementHomeRegion?.toUpperCase()}
+              </div>
+              <div className="font-display" style={{ fontSize: 16, fontWeight: 700, color: 'var(--gold-bright)' }}>
+                Pilih Lokasi Desa untuk {placementFactionDef.name}
+              </div>
+              <div style={{ fontSize: 11.5, color: 'var(--parchment-muted)' }}>
+                Klik salah satu dari <strong style={{ color: '#fde047' }}>{eligibleStartingNodes.length} wilayah netral bercincin emas</strong> di region {placementHomeRegion} untuk meninjau & mendirikan desamu.
+              </div>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <button
+              onClick={handleAutoPickStartingNode}
+              disabled={eligibleStartingNodes.length === 0}
+              className="btn-gold"
+              title="Otomatis pilih wilayah layak terdekat dengan ibukota fraksi"
+              style={{
+                padding: '8px 14px',
+                borderRadius: 9,
+                fontSize: 12.5,
+                display: 'flex',
+                alignItems: 'center',
+                gap: 6,
+              }}
+            >
+              <Sparkles size={15} />
+              Pilih Otomatis
+            </button>
+            <button
+              onClick={handleCancelPlacement}
+              className="btn-ghost"
+              style={{
+                padding: '8px 12px',
+                borderRadius: 9,
+                fontSize: 12,
+                display: 'flex',
+                alignItems: 'center',
+                gap: 5,
+              }}
+            >
+              <ArrowLeft size={14} />
+              Ganti Fraksi
+            </button>
+          </div>
+        </header>
+      ) : (
+        gameState && (
+          <TopHud
+            state={gameState}
+            viewMode={viewMode}
+            showSupplyOverlay={showSupplyOverlay}
+            muted={muted}
+            onToggleMute={handleToggleMute}
+            onChangeSpeed={(speed) => setGameState((s) => (s ? { ...s, speed } : s))}
+            onJumpToSiege={() => {
+              playClick();
+              setGameState((s) => (s ? advanceToNextSiegeWindow(s) : s));
+              showToast('Waktu dipercepat ke Siege Window (19.00 WIB)!');
+            }}
+            onToggleSupply={() => setShowSupplyOverlay((v) => !v)}
+            onOpenMusyawarah={() => {
+              playClick();
+              setOpenModal('musyawarah');
+            }}
+            onOpenDiplomacy={() => {
+              playClick();
+              setOpenModal('diplomasi');
+            }}
+            onUpgradeTier={() => handleActionResult(upgradeFactionTier(gameState), playUpgrade)}
+            onFocusDisaster={(nid) => {
+              setViewMode('world');
+              setSelectedNodeId(nid);
+            }}
+          />
+        )
+      )}
 
       <main style={{ position: 'relative', flex: 1, minHeight: 0 }}>
-        {viewMode === 'village' ? (
+        {!isPlacementPhase && gameState && viewMode === 'village' ? (
           <VillageViewCanvas
             state={gameState}
             onUpgradeBuilding={(uid) =>
@@ -319,14 +495,22 @@ export function App() {
           />
         ) : (
           <WorldMapCanvas
-            state={gameState}
-            selectedNodeId={selectedNodeId}
-            dispatchMode={dispatchMode}
+            state={activeState}
+            selectedNodeId={isPlacementPhase ? placementSelectedNodeId : selectedNodeId}
+            dispatchMode={isPlacementPhase ? 'none' : dispatchMode}
             dispatchRatio={dispatchRatio}
-            showSupplyOverlay={showSupplyOverlay}
+            showSupplyOverlay={isPlacementPhase ? false : showSupplyOverlay}
+            placementMode={isPlacementPhase}
+            eligibleNodeIds={isPlacementPhase ? eligibleNodeIds : undefined}
+            placementFocusRegion={isPlacementPhase ? placementHomeRegion : null}
+            focusTerritoryTrigger={focusTerritoryTrigger}
             onSelectNode={(id) => {
               playClick();
-              setSelectedNodeId(id);
+              if (isPlacementPhase) {
+                setPlacementSelectedNodeId(id);
+              } else {
+                setSelectedNodeId(id);
+              }
             }}
             onEnterCity={handleEnterVillage}
             onDispatchTarget={handleDispatchTarget}
@@ -334,54 +518,72 @@ export function App() {
           />
         )}
 
-        {/* Guided Chapter 1 Quest Tracker */}
-        <QuestTracker
-          quests={gameState.quests}
-          onClaim={(qid) => handleActionResult(claimQuestReward(gameState, qid), playQuestClaim)}
-          onNavigateTarget={(target) => {
-            playClick();
-            if (target === 'musyawarah') setOpenModal('musyawarah');
-            else setViewMode(target);
-          }}
-        />
+        {/* Placement Confirmation Panel */}
+        {isPlacementPhase && placementState && placementSelectedNode && (
+          <PlacementConfirmPanel
+            state={placementState}
+            node={placementSelectedNode}
+            distanceInfo={placementDistanceInfo}
+            onConfirm={(nid) => handleConfirmStartingNode(nid)}
+            onChooseOther={() => {
+              playClick();
+              setPlacementSelectedNodeId(null);
+            }}
+          />
+        )}
 
-        {/* RoK-style Bottom-Left View Switcher */}
-        <button
-          onClick={() => {
-            playClick();
-            setDispatchMode('none');
-            setViewMode((v) => (v === 'village' ? 'world' : 'village'));
-          }}
-          className="btn-gold"
-          style={{
-            position: 'absolute',
-            bottom: 14,
-            left: 14,
-            padding: '10px 16px',
-            borderRadius: 12,
-            fontSize: 13,
-            display: 'flex',
-            alignItems: 'center',
-            gap: 8,
-            boxShadow: '0 8px 24px rgba(0,0,0,0.5)',
-            zIndex: 28,
-          }}
-        >
-          {viewMode === 'village' ? (
-            <>
-              <Globe size={17} />
-              Peta Nusantara
-            </>
-          ) : (
-            <>
-              <Home size={17} />
-              Desaku
-            </>
-          )}
-        </button>
+        {/* Guided Chapter 1 Quest Tracker (active gameplay only) */}
+        {!isPlacementPhase && gameState && (
+          <QuestTracker
+            quests={gameState.quests}
+            onClaim={(qid) => handleActionResult(claimQuestReward(gameState, qid), playQuestClaim)}
+            onNavigateTarget={(target) => {
+              playClick();
+              if (target === 'musyawarah') setOpenModal('musyawarah');
+              else setViewMode(target);
+            }}
+          />
+        )}
+
+        {/* RoK-style Bottom-Left View Switcher (active gameplay only) */}
+        {!isPlacementPhase && gameState && (
+          <button
+            onClick={() => {
+              playClick();
+              setDispatchMode('none');
+              setViewMode((v) => (v === 'village' ? 'world' : 'village'));
+            }}
+            className="btn-gold"
+            style={{
+              position: 'absolute',
+              bottom: 14,
+              left: 14,
+              padding: '10px 16px',
+              borderRadius: 12,
+              fontSize: 13,
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              boxShadow: '0 8px 24px rgba(0,0,0,0.5)',
+              zIndex: 28,
+            }}
+          >
+            {viewMode === 'village' ? (
+              <>
+                <Globe size={17} />
+                Peta Nusantara
+              </>
+            ) : (
+              <>
+                <Home size={17} />
+                Desaku
+              </>
+            )}
+          </button>
+        )}
 
         {/* Latest chronicle notification pill */}
-        {(toast || latestNotif) && (
+        {(toast || (!isPlacementPhase && latestNotif)) && (
           <div
             className="panel-surface"
             style={{
@@ -402,12 +604,16 @@ export function App() {
               zIndex: 18,
             }}
           >
-            {toast ? `⚠️ ${toast}` : `📜 [H${latestNotif.day} ${String(latestNotif.hour).padStart(2, '0')}:00] ${latestNotif.text}`}
+            {toast
+              ? `⚠️ ${toast}`
+              : latestNotif
+                ? `📜 [H${latestNotif.day} ${String(latestNotif.hour).padStart(2, '0')}:00] ${latestNotif.text}`
+                : null}
           </div>
         )}
 
-        {/* Selected Node Drawer (World Map only) */}
-        {viewMode === 'world' && selectedNodeId && (
+        {/* Selected Node Drawer (World Map, active gameplay only) */}
+        {!isPlacementPhase && gameState && viewMode === 'world' && selectedNodeId && (
           <NodeInspector
             state={gameState}
             nodeId={selectedNodeId}
@@ -444,7 +650,7 @@ export function App() {
       </main>
 
       {/* Pre-battle Terrain Modifier Preview Modal */}
-      {activeBattlePreview && pendingBattle && (
+      {!isPlacementPhase && gameState && activeBattlePreview && pendingBattle && (
         <BattlePreviewModal
           state={gameState}
           preview={activeBattlePreview}
@@ -465,7 +671,7 @@ export function App() {
       )}
 
       {/* Modals */}
-      {openModal === 'musyawarah' && (
+      {!isPlacementPhase && gameState && openModal === 'musyawarah' && (
         <MusyawarahModal
           state={gameState}
           onClose={() => setOpenModal('none')}
@@ -479,7 +685,7 @@ export function App() {
         />
       )}
 
-      {openModal === 'diplomasi' && (
+      {!isPlacementPhase && gameState && openModal === 'diplomasi' && (
         <DiplomacyPrasastiModal
           state={gameState}
           onClose={() => setOpenModal('none')}
@@ -495,7 +701,7 @@ export function App() {
       )}
 
       {/* Mandala Choice Dialog when defeating a rival capital */}
-      {gameState.pendingMandalaChoice && (
+      {!isPlacementPhase && gameState?.pendingMandalaChoice && (
         <div
           style={{
             position: 'fixed',
@@ -552,7 +758,7 @@ export function App() {
       )}
 
       {/* Season Victory Modal */}
-      {gameState.winnerFactionId && (
+      {!isPlacementPhase && gameState?.winnerFactionId && (
         <div
           style={{
             position: 'fixed',

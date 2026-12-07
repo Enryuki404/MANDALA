@@ -1,5 +1,10 @@
 import { FACTIONS, FACTIONS_BY_ID } from './factions';
-import { buildInitialNodes, buildMapEdges } from './mapData';
+import {
+  buildInitialNodes,
+  buildMapEdges,
+  createStarterHomeBuildings,
+  createStarterHomeGarrison,
+} from './mapData';
 import {
   FLOOD_TIME_MULT,
   RIVER_CROSSING_ATTACK_MULT,
@@ -23,10 +28,12 @@ import {
   CasusBelli,
   DiplomaticRelation,
   DisasterType,
+  EdgeType,
   FactionState,
   FactionTier,
   GameNotification,
   GameState,
+  IslandRegion,
   MapEdge,
   MapNode,
   MarketTradeType,
@@ -651,7 +658,139 @@ function addPrasasti(
   state.prasasti = [entry, ...state.prasasti].slice(0, 80);
 }
 
-export function createInitialState(playerFactionId: string): GameState {
+export interface CapitalDistanceInfo {
+  capitalNodeId: string;
+  capitalName: string;
+  hops: number;
+  pathDistance: number;
+  euclideanDistance: number;
+  pathNodeIds: string[];
+  routeTypes: EdgeType[];
+  reachable: boolean;
+}
+
+export function getFactionHomeRegion(
+  nodes: Record<string, MapNode>,
+  factionId: string,
+): IslandRegion | null {
+  const def = FACTIONS_BY_ID[factionId];
+  if (!def) return null;
+  const cap = nodes[def.capitalNodeId];
+  return cap ? cap.region : def.island;
+}
+
+export function isEligibleStartingNode(
+  nodes: Record<string, MapNode>,
+  factionId: string,
+  nodeId: string,
+): boolean {
+  const node = nodes[nodeId];
+  if (!node) return false;
+  const homeRegion = getFactionHomeRegion(nodes, factionId);
+  if (!homeRegion) return false;
+  const isAnyFactionCapital = node.isCapital || FACTIONS.some((f) => f.capitalNodeId === node.id);
+  return node.region === homeRegion && node.ownerFactionId === null && !isAnyFactionCapital;
+}
+
+export function getEligibleStartingNodes(
+  nodes: Record<string, MapNode>,
+  factionId: string,
+): MapNode[] {
+  return Object.values(nodes).filter((n) => isEligibleStartingNode(nodes, factionId, n.id));
+}
+
+export function getDistanceToFactionCapital(
+  state: Pick<GameState, 'nodes' | 'edges'>,
+  factionId: string,
+  nodeId: string,
+): CapitalDistanceInfo | null {
+  const def = FACTIONS_BY_ID[factionId];
+  if (!def) return null;
+  const node = state.nodes[nodeId];
+  const cap = state.nodes[def.capitalNodeId];
+  if (!node || !cap) return null;
+
+  const euclideanDistance = Math.round(Math.hypot(node.x - cap.x, node.y - cap.y));
+  const shortest = findShortestPath(state, nodeId, cap.id);
+  if (!shortest) {
+    return {
+      capitalNodeId: cap.id,
+      capitalName: cap.name,
+      hops: Infinity,
+      pathDistance: Infinity,
+      euclideanDistance,
+      pathNodeIds: [nodeId],
+      routeTypes: [],
+      reachable: false,
+    };
+  }
+
+  const pathDistance = shortest.edges.reduce((sum, e) => sum + e.distance, 0);
+  return {
+    capitalNodeId: cap.id,
+    capitalName: cap.name,
+    hops: shortest.edges.length,
+    pathDistance,
+    euclideanDistance,
+    pathNodeIds: shortest.path,
+    routeTypes: shortest.edges.map((e) => e.type),
+    reachable: true,
+  };
+}
+
+export function findNearestEligibleStartingNode(
+  state: Pick<GameState, 'nodes' | 'edges'>,
+  factionId: string,
+): MapNode | null {
+  const candidates = getEligibleStartingNodes(state.nodes, factionId);
+  if (candidates.length === 0) return null;
+
+  let bestNode: MapNode = candidates[0];
+  let bestScore = Infinity;
+  let bestHops = Infinity;
+  let bestEuclid = Infinity;
+
+  for (const node of candidates) {
+    const info = getDistanceToFactionCapital(state, factionId, node.id);
+    const score = info && info.reachable ? info.pathDistance : Infinity;
+    const hops = info && info.reachable ? info.hops : Infinity;
+    const euclid = info ? info.euclideanDistance : Infinity;
+
+    if (
+      score < bestScore ||
+      (score === bestScore && hops < bestHops) ||
+      (score === bestScore && hops === bestHops && euclid < bestEuclid)
+    ) {
+      bestNode = node;
+      bestScore = score;
+      bestHops = hops;
+      bestEuclid = euclid;
+    }
+  }
+  return bestNode;
+}
+
+export function initializePlayerHomeNode(node: MapNode, factionId: string): MapNode {
+  return {
+    ...node,
+    ownerFactionId: factionId,
+    originalFactionId: factionId,
+    garrison: createStarterHomeGarrison(),
+    morale: 95,
+    buildings: createStarterHomeBuildings(node.coastal),
+    supplyStatus: 'aman',
+  };
+}
+
+export function createPlacementPreviewState(playerFactionId: string): GameState {
+  const preview = createInitialState(playerFactionId);
+  return {
+    ...preview,
+    speed: 0,
+  };
+}
+
+export function createInitialState(playerFactionId: string, startingNodeId?: string): GameState {
   const nodes = buildInitialNodes();
   const edges = buildMapEdges(nodes);
   const factions: Record<string, FactionState> = {};
@@ -687,6 +826,18 @@ export function createInitialState(playerFactionId: string): GameState {
   }
 
   const playerDef = FACTIONS_BY_ID[playerFactionId];
+  let resolvedHomeNodeId = playerDef.capitalNodeId;
+  if (startingNodeId && nodes[startingNodeId]) {
+    if (isEligibleStartingNode(nodes, playerFactionId, startingNodeId)) {
+      resolvedHomeNodeId = startingNodeId;
+      nodes[resolvedHomeNodeId] = initializePlayerHomeNode(nodes[resolvedHomeNodeId], playerFactionId);
+    } else if (nodes[startingNodeId].ownerFactionId === playerFactionId) {
+      resolvedHomeNodeId = startingNodeId;
+    }
+  }
+  const homeNode = nodes[resolvedHomeNodeId];
+  const homeShortName = homeNode ? homeNode.name.split(' (')[0] : playerDef.capitalName;
+
   const starterPlaced: PlacedVillageBuilding[] = [
     { uid: 'vb_pendopo', type: 'pendopo', gx: 6, gy: 6, size: 2, level: 1, pendingHarvest: 0 },
     { uid: 'vb_sawah_1', type: 'sawah', gx: 1, gy: 10, size: 2, level: 1, pendingHarvest: 24 },
@@ -705,8 +856,11 @@ export function createInitialState(playerFactionId: string): GameState {
   const initialLayoutStats = computeVillageLayoutStats(starterPlaced);
 
   const playerVillage: PlayerVillage = {
-    name: `Dusun ${playerDef.capitalName} Baru`,
-    homeNodeId: playerDef.capitalNodeId,
+    name:
+      resolvedHomeNodeId !== playerDef.capitalNodeId
+        ? `Dusun ${homeShortName}`
+        : `Dusun ${playerDef.capitalName} Baru`,
+    homeNodeId: resolvedHomeNodeId,
     tier: 'dusun',
     role: 'Kepala Dusun',
     placedBuildings: starterPlaced,
@@ -858,7 +1012,7 @@ export function createInitialState(playerFactionId: string): GameState {
   addPrasasti(
     state,
     'politik',
-    `Season 1 dimulai! Desamu berdiri di bawah panji ${playerDef.name} (${playerDef.capitalName}). Angin Muson Barat berhembus selama 7 hari.`,
+    `Season 1 dimulai! Desamu berdiri di ${homeShortName} di bawah panji ${playerDef.name} (${playerDef.capitalName}). Angin Muson Barat berhembus selama 7 hari.`,
   );
 
   // Seed one initial friendly proposal in player's Balai Musyawarah so voting can be tried right away
@@ -880,7 +1034,7 @@ export function createInitialState(playerFactionId: string): GameState {
   recomputeSupplyAndRates(state);
   addNotification(
     state,
-    `Selamat datang, Adipati ${playerDef.name}! Periksa jalur supply dan perluas wilayah ke node sekitar.`,
+    `Desamu berdiri di ${homeShortName} di bawah panji ${playerDef.name}! Periksa jalur supply dan perluas wilayah sekitar.`,
     'success',
   );
 
@@ -899,7 +1053,7 @@ function buildAdjacency(edges: MapEdge[]): Record<string, { to: string; edge: Ma
 }
 
 export function findShortestPath(
-  state: GameState,
+  state: Pick<GameState, 'edges'>,
   startId: string,
   endId: string,
 ): { path: string[]; edges: MapEdge[] } | null {

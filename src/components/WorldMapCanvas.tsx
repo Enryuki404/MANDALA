@@ -1,17 +1,28 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { BookOpen, Flag, Layers, LocateFixed, X, ZoomIn, ZoomOut } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { BookOpen, Crosshair, Flag, Layers, LocateFixed, X, ZoomIn, ZoomOut } from 'lucide-react';
 import {
   CONVOY_TROOPS,
   RoutePlan,
   computeSendComposition,
+  findShortestPath,
   isRoutePlan,
   planRoute,
   totalTroops,
 } from '../game/engine';
 import { FACTIONS_BY_ID } from '../game/factions';
 import { WORLD_HEIGHT, WORLD_WIDTH } from '../game/mapData';
-import { RIVER_INFO, TERRAIN_DEFS, TERRAIN_ORDER, getSeason, seasonLabel } from '../game/terrain';
-import { DisasterType, GameState, MapNode, SupplyStatus } from '../game/types';
+import {
+  RESOURCE_ICON,
+  RIVER_INFO,
+  TERRAIN_DEFS,
+  TERRAIN_ORDER,
+  getSeason,
+  seasonLabel,
+} from '../game/terrain';
+import { DisasterType, GameState, IslandRegion, MapNode, ResourceType, SupplyStatus } from '../game/types';
+
+const MIN_ZOOM = 0.42;
+const MAX_ZOOM = 1.8;
 
 interface WorldMapCanvasProps {
   state: GameState;
@@ -19,6 +30,10 @@ interface WorldMapCanvasProps {
   dispatchMode: 'none' | 'army' | 'convoy';
   dispatchRatio?: number;
   showSupplyOverlay: boolean;
+  placementMode?: boolean;
+  eligibleNodeIds?: Set<string>;
+  placementFocusRegion?: IslandRegion | null;
+  focusTerritoryTrigger?: number;
   onSelectNode: (nodeId: string) => void;
   onEnterCity: () => void;
   onDispatchTarget: (targetNodeId: string) => void;
@@ -295,6 +310,10 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
   dispatchMode,
   dispatchRatio = 0.65,
   showSupplyOverlay,
+  placementMode = false,
+  eligibleNodeIds,
+  placementFocusRegion = null,
+  focusTerritoryTrigger = 0,
   onSelectNode,
   onEnterCity,
   onDispatchTarget,
@@ -449,14 +468,28 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
   hoveredRef.current = hoveredNodeId;
 
   const previewRoute: ReturnType<typeof planRoute> | null = useMemo(() => {
-    if (dispatchMode === 'none' || !selectedNodeId || !hoveredNodeId || selectedNodeId === hoveredNodeId) {
+    if (
+      placementMode ||
+      dispatchMode === 'none' ||
+      !selectedNodeId ||
+      !hoveredNodeId ||
+      selectedNodeId === hoveredNodeId
+    ) {
       return null;
     }
     const src = state.nodes[selectedNodeId];
     if (!src) return null;
     const troops = dispatchMode === 'army' ? computeSendComposition(src, dispatchRatio) : CONVOY_TROOPS;
     return planRoute(state, selectedNodeId, hoveredNodeId, troops, state.playerFactionId);
-  }, [dispatchMode, selectedNodeId, hoveredNodeId, state, dispatchRatio]);
+  }, [placementMode, dispatchMode, selectedNodeId, hoveredNodeId, state, dispatchRatio]);
+
+  const placementCapitalPath: string[] | null = useMemo(() => {
+    if (!placementMode || !selectedNodeId) return null;
+    const capId = FACTIONS_BY_ID[state.playerFactionId]?.capitalNodeId;
+    if (!capId) return null;
+    const shortest = findShortestPath(state, selectedNodeId, capId);
+    return shortest ? shortest.path : null;
+  }, [placementMode, selectedNodeId, state]);
 
   const propsRef = useRef({
     selectedNodeId,
@@ -465,6 +498,10 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
     showTerrainOverlay,
     showFactionOverlay,
     previewRoute,
+    placementMode,
+    eligibleNodeIds,
+    placementFocusRegion,
+    placementCapitalPath,
   });
   propsRef.current = {
     selectedNodeId,
@@ -473,6 +510,10 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
     showTerrainOverlay,
     showFactionOverlay,
     previewRoute,
+    placementMode,
+    eligibleNodeIds,
+    placementFocusRegion,
+    placementCapitalPath,
   };
 
   const dragRef = useRef<{
@@ -491,13 +532,146 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
     camY: 0,
   });
 
-  // Fit player's capital nicely on first mount
+  const camAnimRafRef = useRef<number | null>(null);
+
+  const cancelCameraAnim = useCallback(() => {
+    if (camAnimRafRef.current !== null) {
+      cancelAnimationFrame(camAnimRafRef.current);
+      camAnimRafRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => () => cancelCameraAnim(), [cancelCameraAnim]);
+
+  const animateCameraTo = useCallback(
+    (target: { x: number; y: number; zoom: number }, durationMs = 600) => {
+      cancelCameraAnim();
+      if (durationMs <= 0) {
+        cameraRef.current = target;
+        setCamera(target);
+        return;
+      }
+
+      const start = { ...cameraRef.current };
+      const startTime = performance.now();
+
+      const step = (now: number) => {
+        const rawT = Math.min(1, (now - startTime) / durationMs);
+        // Smooth cubic ease-out
+        const eased = 1 - Math.pow(1 - rawT, 3);
+        const next = {
+          x: start.x + (target.x - start.x) * eased,
+          y: start.y + (target.y - start.y) * eased,
+          zoom: start.zoom + (target.zoom - start.zoom) * eased,
+        };
+        cameraRef.current = next;
+        setCamera(next);
+
+        if (rawT < 1) {
+          camAnimRafRef.current = requestAnimationFrame(step);
+        } else {
+          camAnimRafRef.current = null;
+        }
+      };
+
+      camAnimRafRef.current = requestAnimationFrame(step);
+    },
+    [cancelCameraAnim],
+  );
+
+  const computeFitCamera = useCallback(
+    (
+      targetNodes: MapNode[],
+      padWorld = 135,
+      minSpanW = 360,
+      minSpanH = 260,
+      reserveRightPx = 0,
+    ): { x: number; y: number; zoom: number } | null => {
+      const el = containerRef.current;
+      if (!el || targetNodes.length === 0) return null;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return null;
+
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (const n of targetNodes) {
+        if (n.x < minX) minX = n.x;
+        if (n.x > maxX) maxX = n.x;
+        if (n.y < minY) minY = n.y;
+        if (n.y > maxY) maxY = n.y;
+      }
+
+      const cx = (minX + maxX) * 0.5;
+      const cy = (minY + maxY) * 0.5;
+      const boxW = Math.max(maxX - minX + padWorld * 2, minSpanW);
+      const boxH = Math.max(maxY - minY + padWorld * 2, minSpanH);
+      const effectiveRight = rect.width > 900 ? reserveRightPx : 0;
+      const usableW = Math.max(200, rect.width - effectiveRight - 80);
+      const usableH = Math.max(200, rect.height - 96);
+      const rawZoom = Math.min(usableW / boxW, usableH / boxH);
+      const zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, rawZoom));
+
+      return {
+        x: (rect.width - effectiveRight) * 0.5 - cx * zoom,
+        y: rect.height * 0.5 - cy * zoom,
+        zoom,
+      };
+    },
+    [],
+  );
+
+  const focusPlayerTerritory = useCallback(
+    (durationMs = 600) => {
+      const s = stateRef.current;
+      const owned = Object.values(s.nodes).filter((n) => n.ownerFactionId === s.playerFactionId);
+      if (owned.length === 0) return;
+      const reserveRight = propsRef.current.selectedNodeId ? 344 : 0;
+      const target = computeFitCamera(owned, 135, 360, 260, reserveRight);
+      if (!target) return;
+      animateCameraTo(target, durationMs);
+    },
+    [animateCameraTo, computeFitCamera],
+  );
+
+  const focusRegion = useCallback(
+    (region: IslandRegion, durationMs = 600) => {
+      const s = stateRef.current;
+      const regionNodes = Object.values(s.nodes).filter((n) => n.region === region);
+      if (regionNodes.length === 0) return;
+      const target = computeFitCamera(regionNodes, 120, 380, 280, 0);
+      if (!target) return;
+      animateCameraTo(target, durationMs);
+    },
+    [animateCameraTo, computeFitCamera],
+  );
+
+  // Fit player's home region (placement mode) or territory/capital nicely on first mount
   const initializedRef = useRef(false);
   useEffect(() => {
     if (initializedRef.current) return;
     const el = containerRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
+
+    if (placementMode && placementFocusRegion) {
+      focusRegion(placementFocusRegion, 0);
+      prevPlacementKeyRef.current = `${state.playerFactionId}:${placementFocusRegion}`;
+      initializedRef.current = true;
+      return;
+    }
+
+    const owned = Object.values(state.nodes).filter((n) => n.ownerFactionId === state.playerFactionId);
+    if (owned.length > 0) {
+      const target = computeFitCamera(owned, 135, 360, 260, selectedNodeId ? 344 : 0);
+      if (target) {
+        animateCameraTo(target, 0);
+        initializedRef.current = true;
+        return;
+      }
+    }
+
     const playerDef = FACTIONS_BY_ID[state.playerFactionId];
     const cap = playerDef ? state.nodes[playerDef.capitalNodeId] : undefined;
     const zoom = Math.max(0.62, Math.min(0.92, rect.width / 1500));
@@ -505,28 +679,66 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
     if (cap) {
       const targetX = rect.width * 0.45 - cap.x * zoom;
       const targetY = rect.height * 0.5 - cap.y * zoom;
-      setCamera({ x: targetX, y: targetY, zoom });
+      animateCameraTo({ x: targetX, y: targetY, zoom }, 0);
     } else {
-      setCamera({
-        x: (rect.width - WORLD_WIDTH * zoom) / 2,
-        y: (rect.height - WORLD_HEIGHT * zoom) / 2,
-        zoom,
-      });
+      animateCameraTo(
+        {
+          x: (rect.width - WORLD_WIDTH * zoom) / 2,
+          y: (rect.height - WORLD_HEIGHT * zoom) / 2,
+          zoom,
+        },
+        0,
+      );
     }
     initializedRef.current = true;
-  }, [state.playerFactionId, state.nodes]);
+  }, [
+    state.playerFactionId,
+    state.nodes,
+    placementMode,
+    placementFocusRegion,
+    selectedNodeId,
+    focusRegion,
+    computeFitCamera,
+    animateCameraTo,
+  ]);
+
+  // Auto-focus home region whenever entering placement mode or switching placement faction
+  const prevPlacementKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!placementMode || !placementFocusRegion) {
+      prevPlacementKeyRef.current = null;
+      return;
+    }
+    const key = `${state.playerFactionId}:${placementFocusRegion}`;
+    if (prevPlacementKeyRef.current === key) return;
+    prevPlacementKeyRef.current = key;
+    focusRegion(placementFocusRegion, 600);
+  }, [placementMode, placementFocusRegion, state.playerFactionId, focusRegion]);
+
+  // Programmatic territory focus trigger (used after confirming starting village placement)
+  const prevFocusTriggerRef = useRef<number>(focusTerritoryTrigger);
+  useEffect(() => {
+    if (focusTerritoryTrigger === prevFocusTriggerRef.current) return;
+    prevFocusTriggerRef.current = focusTerritoryTrigger;
+    if (focusTerritoryTrigger > 0) {
+      focusPlayerTerritory(600);
+    }
+  }, [focusTerritoryTrigger, focusPlayerTerritory]);
 
   const resetOverview = () => {
+    cancelCameraAnim();
     const el = containerRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
     const zoom = Math.min((rect.width - 40) / WORLD_WIDTH, (rect.height - 40) / WORLD_HEIGHT);
     const clampedZoom = Math.max(0.45, Math.min(1.1, zoom));
-    setCamera({
+    const next = {
       x: (rect.width - WORLD_WIDTH * clampedZoom) / 2,
       y: (rect.height - WORLD_HEIGHT * clampedZoom) / 2,
       zoom: clampedZoom,
-    });
+    };
+    cameraRef.current = next;
+    setCamera(next);
   };
 
   // Animation & Render loop
@@ -570,6 +782,10 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
         showTerrainOverlay: showTerrain,
         showFactionOverlay: showFaction,
         previewRoute: routePrev,
+        placementMode: isPlacement,
+        eligibleNodeIds: eligibleIds,
+        placementFocusRegion: focusReg,
+        placementCapitalPath: capPath,
       } = propsRef.current;
       const hovId = hoveredRef.current;
 
@@ -683,12 +899,15 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
         if (!a || !b) continue;
 
         ctx.save();
+        if (isPlacement && focusReg && a.region !== focusReg && b.region !== focusReg) {
+          ctx.globalAlpha = 0.35;
+        }
         const sameFaction =
           a.ownerFactionId !== null &&
           b.ownerFactionId !== null &&
           a.ownerFactionId === b.ownerFactionId;
 
-        if (showSupply && sameFaction) {
+        if (!isPlacement && showSupply && sameFaction) {
           const worstStatus: SupplyStatus =
             a.supplyStatus === 'terputus' || b.supplyStatus === 'terputus'
               ? 'terputus'
@@ -736,6 +955,25 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
           ctx.textBaseline = 'middle';
           ctx.fillText(edge.bridge ? '🌉' : '〰', mx, my + 0.5);
         }
+        ctx.restore();
+      }
+
+      // 5b. Placement Mode: Highlight path from selected candidate node to faction capital
+      if (isPlacement && capPath && capPath.length >= 2) {
+        ctx.save();
+        ctx.strokeStyle = '#fde047';
+        ctx.lineWidth = 3.6;
+        ctx.setLineDash([9, 5]);
+        ctx.shadowColor = 'rgba(250, 204, 21, 0.75)';
+        ctx.shadowBlur = 8;
+        ctx.beginPath();
+        for (let i = 0; i < capPath.length; i++) {
+          const pn = s.nodes[capPath[i]];
+          if (!pn) continue;
+          if (i === 0) ctx.moveTo(pn.x, pn.y);
+          else ctx.lineTo(pn.x, pn.y);
+        }
+        ctx.stroke();
         ctx.restore();
       }
 
@@ -806,17 +1044,23 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
 
       // 7. Nodes
       const pulse = (Math.sin(now / 260) + 1) * 0.5;
+      const playerCapId = FACTIONS_BY_ID[s.playerFactionId]?.capitalNodeId;
       for (const node of Object.values(s.nodes)) {
         const ownerDef = node.ownerFactionId ? FACTIONS_BY_ID[node.ownerFactionId] : undefined;
-        const isSelected = node.id === selId;
-        const isHovered = node.id === hovId;
+        const isEligiblePlacement = isPlacement && Boolean(eligibleIds?.has(node.id));
+        const isDimmedPlacement = isPlacement && !isEligiblePlacement;
+        const isSelected = node.id === selId && (!isPlacement || isEligiblePlacement);
+        const isHovered = node.id === hovId && (!isPlacement || isEligiblePlacement);
         const isPlayerNode = node.ownerFactionId === s.playerFactionId;
         const r = node.isCapital ? 15 : 11;
 
         ctx.save();
+        if (isDimmedPlacement) {
+          ctx.globalAlpha = 0.36;
+        }
 
         // Supply status outer halo
-        if (showSupply && node.ownerFactionId) {
+        if (!isPlacement && showSupply && node.ownerFactionId) {
           ctx.beginPath();
           ctx.arc(node.x, node.y, r + 6, 0, Math.PI * 2);
           ctx.strokeStyle = SUPPLY_COLORS[node.supplyStatus];
@@ -824,6 +1068,25 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
           ctx.globalAlpha = isPlayerNode ? 0.92 : 0.6;
           ctx.stroke();
           ctx.globalAlpha = 1;
+        }
+
+        // Placement Phase: Pulsing golden ring around eligible starting nodes
+        if (isEligiblePlacement) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(node.x, node.y, r + 7 + pulse * 6, 0, Math.PI * 2);
+          ctx.strokeStyle = `rgba(250, 204, 21, ${0.32 + pulse * 0.48})`;
+          ctx.lineWidth = 4.2;
+          ctx.stroke();
+
+          ctx.beginPath();
+          ctx.arc(node.x, node.y, r + 4 + pulse * 2.5, 0, Math.PI * 2);
+          ctx.strokeStyle = '#fde047';
+          ctx.lineWidth = 2.4;
+          ctx.shadowColor = 'rgba(250, 204, 21, 0.85)';
+          ctx.shadowBlur = 10 + pulse * 6;
+          ctx.stroke();
+          ctx.restore();
         }
 
         // Active Siege pulse ring
@@ -848,7 +1111,7 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
         }
 
         // Dispatch target highlight
-        if (dispMode !== 'none' && selId !== node.id) {
+        if (!isPlacement && dispMode !== 'none' && selId !== node.id) {
           const validTarget = dispMode === 'army' || node.ownerFactionId === s.playerFactionId;
           if (validTarget) {
             ctx.beginPath();
@@ -864,7 +1127,7 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
           ctx.beginPath();
           ctx.arc(node.x, node.y, r + 5, 0, Math.PI * 2);
           ctx.strokeStyle = isSelected ? '#f2cf7e' : 'rgba(242, 207, 126, 0.65)';
-          ctx.lineWidth = isSelected ? 3 : 2;
+          ctx.lineWidth = isSelected ? 3.2 : 2;
           ctx.stroke();
         }
 
@@ -892,15 +1155,15 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
           ctx.fillStyle = nodeGrad;
           ctx.fill();
         } else {
-          ctx.fillStyle = '#475569';
+          ctx.fillStyle = isEligiblePlacement ? '#64748b' : '#475569';
           ctx.fill();
         }
         ctx.restore();
 
         ctx.beginPath();
         ctx.arc(node.x, node.y, r, 0, Math.PI * 2);
-        ctx.lineWidth = node.isCapital ? 2.8 : 1.8;
-        ctx.strokeStyle = node.isCapital ? '#fde68a' : '#e2e8f0';
+        ctx.lineWidth = node.isCapital ? 2.8 : isEligiblePlacement ? 2.4 : 1.8;
+        ctx.strokeStyle = node.isCapital || isEligiblePlacement ? '#fde68a' : '#e2e8f0';
         ctx.stroke();
 
         // Consolidation progress arc
@@ -924,19 +1187,30 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
           node.y + 0.5,
         );
 
-        // Node Label (visible nicely on capitals or zoomed in / hovered / selected)
-        if (node.isCapital || isSelected || isHovered || cam.zoom >= 0.72) {
-          const label = node.name.split(' (')[0];
-          ctx.font = node.isCapital ? '700 11px "Plus Jakarta Sans", sans-serif' : '600 10px "Plus Jakarta Sans", sans-serif';
+        // Node Label (visible nicely on capitals, eligible placement nodes, or zoomed in / hovered / selected)
+        if (
+          isEligiblePlacement ||
+          (isPlacement && node.id === playerCapId) ||
+          (!isPlacement && (node.isCapital || isSelected || isHovered || cam.zoom >= 0.72))
+        ) {
+          const baseLabel = node.name.split(' (')[0];
+          const label = isPlacement && node.id === playerCapId ? `${baseLabel} (Ibukota)` : baseLabel;
+          ctx.font =
+            node.isCapital || isEligiblePlacement
+              ? '700 11px "Plus Jakarta Sans", sans-serif'
+              : '600 10px "Plus Jakarta Sans", sans-serif';
           const tw = ctx.measureText(label).width;
           ctx.fillStyle = 'rgba(7, 25, 22, 0.88)';
           ctx.beginPath();
           ctx.roundRect(node.x - tw / 2 - 6, node.y + r + 3, tw + 12, 15, 6);
           ctx.fill();
-          ctx.strokeStyle = node.isCapital ? 'rgba(242, 207, 126, 0.5)' : 'rgba(255,255,255,0.16)';
+          ctx.strokeStyle =
+            node.isCapital || isEligiblePlacement
+              ? 'rgba(242, 207, 126, 0.65)'
+              : 'rgba(255,255,255,0.16)';
           ctx.lineWidth = 1;
           ctx.stroke();
-          ctx.fillStyle = node.isCapital ? '#f2cf7e' : '#f4ead5';
+          ctx.fillStyle = node.isCapital || isEligiblePlacement ? '#f2cf7e' : '#f4ead5';
           ctx.fillText(label, node.x, node.y + r + 10.5);
         }
 
@@ -1089,13 +1363,54 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
     const rect = canvas.getBoundingClientRect();
     const sx = clientX - rect.left;
     const sy = clientY - rect.top;
+    const cam = cameraRef.current;
     return {
-      wx: (sx - camera.x) / camera.zoom,
-      wy: (sy - camera.y) / camera.zoom,
+      wx: (sx - cam.x) / cam.zoom,
+      wy: (sy - cam.y) / cam.zoom,
     };
   };
 
   const findNodeAt = (wx: number, wy: number): MapNode | null => {
+    if (placementMode) {
+      let bestEligible: MapNode | null = null;
+      let bestEligibleDist = 26;
+      for (const node of Object.values(state.nodes)) {
+        const d = Math.hypot(node.x - wx, node.y - wy);
+        if (eligibleNodeIds?.has(node.id)) {
+          if (d < bestEligibleDist) {
+            bestEligibleDist = d;
+            bestEligible = node;
+          }
+        }
+      }
+      if (bestEligible) return bestEligible;
+
+      // Block clicking directly on any non-eligible node
+      for (const node of Object.values(state.nodes)) {
+        if (!eligibleNodeIds?.has(node.id) && Math.hypot(node.x - wx, node.y - wy) < 18) {
+          return null;
+        }
+      }
+
+      // Optional land-cell fallback strictly limited to eligible nodes
+      const owner = cellOwnerRef.current;
+      const { gw, gh } = cellGridDimsRef.current;
+      if (owner && gw > 0 && gh > 0) {
+        const gx = Math.floor(wx / OVERLAY_CELL);
+        const gy = Math.floor(wy / OVERLAY_CELL);
+        if (gx >= 0 && gx < gw && gy >= 0 && gy < gh) {
+          const idx = owner[gy * gw + gx];
+          if (idx >= 0) {
+            const nid = nodeIdsRef.current[idx];
+            if (nid && eligibleNodeIds?.has(nid) && state.nodes[nid]) {
+              return state.nodes[nid];
+            }
+          }
+        }
+      }
+      return null;
+    }
+
     let best: MapNode | null = null;
     let bestDist = 22;
     for (const node of Object.values(state.nodes)) {
@@ -1125,13 +1440,15 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
   };
 
   const handleMouseDown = (e: React.MouseEvent) => {
+    cancelCameraAnim();
+    const cam = cameraRef.current;
     dragRef.current = {
       active: true,
       moved: false,
       startX: e.clientX,
       startY: e.clientY,
-      camX: camera.x,
-      camY: camera.y,
+      camX: cam.x,
+      camY: cam.y,
     };
   };
 
@@ -1159,6 +1476,13 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
     const { wx, wy } = screenToWorld(e.clientX, e.clientY);
     const hit = findNodeAt(wx, wy);
 
+    if (placementMode) {
+      if (hit && eligibleNodeIds?.has(hit.id)) {
+        onSelectNode(hit.id);
+      }
+      return;
+    }
+
     if (dispatchMode !== 'none') {
       if (hit && hit.id !== selectedNodeId) {
         onDispatchTarget(hit.id);
@@ -1174,7 +1498,7 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
   };
 
   const handleDoubleClick = (e: React.MouseEvent) => {
-    if (dispatchMode !== 'none') return;
+    if (placementMode || dispatchMode !== 'none') return;
     const { wx, wy } = screenToWorld(e.clientX, e.clientY);
     const hit = findNodeAt(wx, wy);
     if (!hit) return;
@@ -1191,6 +1515,7 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
 
   const handleWheel = (e: React.WheelEvent) => {
     e.preventDefault();
+    cancelCameraAnim();
     const canvas = canvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
@@ -1199,7 +1524,7 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
     const factor = e.deltaY < 0 ? 1.12 : 0.89;
 
     setCamera((prev) => {
-      const nextZoom = Math.max(0.42, Math.min(1.8, prev.zoom * factor));
+      const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, prev.zoom * factor));
       const scale = nextZoom / prev.zoom;
       return {
         zoom: nextZoom,
@@ -1214,6 +1539,10 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
     ? FACTIONS_BY_ID[hoveredNode.ownerFactionId]
     : null;
   const playerForces = state.movingForces.filter((f) => f.factionId === state.playerFactionId);
+  const hasPlayerNodes = useMemo(
+    () => Object.values(state.nodes).some((n) => n.ownerFactionId === state.playerFactionId),
+    [state.nodes, state.playerFactionId],
+  );
 
   return (
     <div
@@ -1469,13 +1798,13 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
         </div>
       )}
 
-      {/* Map legend & zoom controls */}
+      {/* Map legend */}
       <div
         className="panel-surface"
         style={{
           position: 'absolute',
           bottom: 14,
-          left: 160,
+          left: placementMode ? 14 : 160,
           padding: '6px 10px',
           borderRadius: 10,
           display: 'flex',
@@ -1485,22 +1814,55 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
           zIndex: 15,
         }}
       >
-        <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-          <span style={{ width: 8, height: 8, borderRadius: 99, background: '#22c55e', display: 'inline-block' }} />
-          Aman
-        </span>
-        <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-          <span style={{ width: 8, height: 8, borderRadius: 99, background: '#eab308', display: 'inline-block' }} />
-          Terancam
-        </span>
-        <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-          <span style={{ width: 8, height: 8, borderRadius: 99, background: '#ef4444', display: 'inline-block' }} />
-          Terputus
-        </span>
-        <span style={{ color: 'var(--parchment-muted)' }}>|</span>
-        <span style={{ color: 'var(--gold-bright)' }}>
-          {state.muson === 'barat' ? '💨 Muson Barat (+35% →T)' : '💨 Muson Timur (+35% ←B)'}
-        </span>
+        {placementMode ? (
+          <>
+            <span style={{ display: 'flex', alignItems: 'center', gap: 5, color: 'var(--gold-bright)', fontWeight: 600 }}>
+              <span
+                style={{
+                  width: 9,
+                  height: 9,
+                  borderRadius: 99,
+                  background: '#fde047',
+                  boxShadow: '0 0 8px #facc15',
+                  display: 'inline-block',
+                }}
+              />
+              Node Layak (Klik untuk memilih)
+            </span>
+            <span style={{ color: 'var(--parchment-muted)' }}>|</span>
+            <span style={{ display: 'flex', alignItems: 'center', gap: 5, color: 'var(--parchment-muted)' }}>
+              <span
+                style={{
+                  width: 8,
+                  height: 8,
+                  borderRadius: 99,
+                  background: 'rgba(148,163,184,0.45)',
+                  display: 'inline-block',
+                }}
+              />
+              Tidak Tersedia
+            </span>
+          </>
+        ) : (
+          <>
+            <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+              <span style={{ width: 8, height: 8, borderRadius: 99, background: '#22c55e', display: 'inline-block' }} />
+              Aman
+            </span>
+            <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+              <span style={{ width: 8, height: 8, borderRadius: 99, background: '#eab308', display: 'inline-block' }} />
+              Terancam
+            </span>
+            <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+              <span style={{ width: 8, height: 8, borderRadius: 99, background: '#ef4444', display: 'inline-block' }} />
+              Terputus
+            </span>
+            <span style={{ color: 'var(--parchment-muted)' }}>|</span>
+            <span style={{ color: 'var(--gold-bright)' }}>
+              {state.muson === 'barat' ? '💨 Muson Barat (+35% →T)' : '💨 Muson Timur (+35% ←B)'}
+            </span>
+          </>
+        )}
       </div>
 
       {/* Hover quick card */}
@@ -1510,7 +1872,7 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
           style={{
             position: 'absolute',
             bottom: 58,
-            left: 196,
+            left: placementMode ? 14 : 196,
             padding: '8px 12px',
             borderRadius: 10,
             fontSize: 12,
@@ -1534,26 +1896,43 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
               {TERRAIN_DEFS[hoveredNode.terrain].icon} {TERRAIN_DEFS[hoveredNode.terrain].name}
             </span>
           </div>
-          <div style={{ color: 'var(--parchment-muted)', fontSize: 11, marginTop: 3 }}>
-            {hoveredFaction ? `${hoveredFaction.crest} ${hoveredFaction.name}` : 'Wilayah Netral'} •{' '}
-            Garnisun {totalTroops(hoveredNode.garrison)} • Supply{' '}
-            <strong style={{ color: SUPPLY_COLORS[hoveredNode.supplyStatus] }}>
-              {hoveredNode.supplyStatus.toUpperCase()}
-            </strong>
-          </div>
-          {(hoveredNode.riverside || hoveredNode.coastal || hoveredNode.mountainPass) && (
-            <div style={{ display: 'flex', gap: 6, marginTop: 4, fontSize: 10, color: '#7dd3fc' }}>
-              {hoveredNode.riverside && <span>〰️ Tepi Sungai</span>}
-              {hoveredNode.coastal && <span>⚓ Pesisir</span>}
-              {hoveredNode.mountainPass && <span style={{ color: '#fde68a' }}>⛰️ Celah Gunung</span>}
-            </div>
-          )}
-          {hoveredNode.id === state.playerVillage.homeNodeId &&
-            hoveredNode.ownerFactionId === state.playerFactionId && (
-              <div style={{ marginTop: 4, fontSize: 10.5, color: 'var(--gold-bright)', fontWeight: 600 }}>
-                🏠 Klik 2x untuk masuk Desaku
+          {placementMode ? (
+            <>
+              <div style={{ color: 'var(--parchment-muted)', fontSize: 11, marginTop: 4 }}>
+                Produksi:{' '}
+                {(Object.entries(hoveredNode.baseProduction) as [ResourceType, number][])
+                  .filter(([, v]) => v > 0)
+                  .map(([k, v]) => `${RESOURCE_ICON[k]} ${v}`)
+                  .join(' • ')}
               </div>
-            )}
+              <div style={{ marginTop: 4, fontSize: 10.5, color: '#fde047', fontWeight: 600 }}>
+                ✨ Klik untuk meninjau & dirikan desa awal
+              </div>
+            </>
+          ) : (
+            <>
+              <div style={{ color: 'var(--parchment-muted)', fontSize: 11, marginTop: 3 }}>
+                {hoveredFaction ? `${hoveredFaction.crest} ${hoveredFaction.name}` : 'Wilayah Netral'} •{' '}
+                Garnisun {totalTroops(hoveredNode.garrison)} • Supply{' '}
+                <strong style={{ color: SUPPLY_COLORS[hoveredNode.supplyStatus] }}>
+                  {hoveredNode.supplyStatus.toUpperCase()}
+                </strong>
+              </div>
+              {(hoveredNode.riverside || hoveredNode.coastal || hoveredNode.mountainPass) && (
+                <div style={{ display: 'flex', gap: 6, marginTop: 4, fontSize: 10, color: '#7dd3fc' }}>
+                  {hoveredNode.riverside && <span>〰️ Tepi Sungai</span>}
+                  {hoveredNode.coastal && <span>⚓ Pesisir</span>}
+                  {hoveredNode.mountainPass && <span style={{ color: '#fde68a' }}>⛰️ Celah Gunung</span>}
+                </div>
+              )}
+              {hoveredNode.id === state.playerVillage.homeNodeId &&
+                hoveredNode.ownerFactionId === state.playerFactionId && (
+                  <div style={{ marginTop: 4, fontSize: 10.5, color: 'var(--gold-bright)', fontWeight: 600 }}>
+                    🏠 Klik 2x untuk masuk Desaku
+                  </div>
+                )}
+            </>
+          )}
         </div>
       )}
 
@@ -1621,7 +2000,10 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
         }}
       >
         <button
-          onClick={() => setCamera((c) => ({ ...c, zoom: Math.min(1.8, c.zoom * 1.15) }))}
+          onClick={() => {
+            cancelCameraAnim();
+            setCamera((c) => ({ ...c, zoom: Math.min(MAX_ZOOM, c.zoom * 1.15) }));
+          }}
           className="btn-ghost"
           title="Perbesar Peta"
           style={{ padding: 8, borderRadius: 8 }}
@@ -1629,12 +2011,36 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
           <ZoomIn size={16} />
         </button>
         <button
-          onClick={() => setCamera((c) => ({ ...c, zoom: Math.max(0.42, c.zoom * 0.85) }))}
+          onClick={() => {
+            cancelCameraAnim();
+            setCamera((c) => ({ ...c, zoom: Math.max(MIN_ZOOM, c.zoom * 0.85) }));
+          }}
           className="btn-ghost"
           title="Perkecil Peta"
           style={{ padding: 8, borderRadius: 8 }}
         >
           <ZoomOut size={16} />
+        </button>
+        <button
+          onClick={() => focusPlayerTerritory(600)}
+          disabled={!hasPlayerNodes}
+          className="btn-ghost"
+          title={
+            hasPlayerNodes
+              ? 'Fokus kamera ke seluruh wilayah fraksimu'
+              : 'Fraksimu belum memiliki wilayah'
+          }
+          style={{
+            padding: '6px 10px',
+            borderRadius: 8,
+            fontSize: 11,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 5,
+          }}
+        >
+          <Crosshair size={15} />
+          Fokus Wilayah
         </button>
         <button
           onClick={resetOverview}

@@ -1,4 +1,13 @@
-import { IslandRegion, MapEdge, MapNode, NodeType, ResourcePool, TerrainType } from './types';
+import {
+  ArmyComposition,
+  BuildingType,
+  IslandRegion,
+  MapEdge,
+  MapNode,
+  NodeType,
+  ResourcePool,
+  TerrainType,
+} from './types';
 
 export const WORLD_WIDTH = 1800;
 export const WORLD_HEIGHT = 1012;
@@ -855,6 +864,14 @@ const COASTAL_NODE_IDS = new Set<string>(
   RAW_EDGES.filter((e) => e[2] === 'laut').flatMap((e) => [e[0], e[1]]),
 );
 
+export function createStarterHomeGarrison(): ArmyComposition {
+  return { infanteri: 160, pemanah: 80, kavaleri: 35, meriam: 10, armada: 25 };
+}
+
+export function createStarterHomeBuildings(coastal: boolean): Record<BuildingType, number> {
+  return { sawah: 2, lumbung: 2, barak: 1, benteng: 1, pelabuhan: coastal ? 1 : 0 };
+}
+
 export function buildInitialNodes(): Record<string, MapNode> {
   const nodes: Record<string, MapNode> = {};
   for (const s of SEED_NODES) {
@@ -872,11 +889,11 @@ export function buildInitialNodes(): Record<string, MapNode> {
       isCapital: isCap,
       originalFactionId: s.ownerFactionId,
       garrison: isCap
-        ? { infanteri: 160, pemanah: 80, kavaleri: 35, meriam: 10, armada: 25 }
+        ? createStarterHomeGarrison()
         : { infanteri: 55, pemanah: 25, kavaleri: 10, meriam: 0, armada: 8 },
       morale: 95,
       buildings: isCap
-        ? { sawah: 2, lumbung: 2, barak: 1, benteng: 1, pelabuhan: coastal ? 1 : 0 }
+        ? createStarterHomeBuildings(coastal)
         : {
             sawah: s.type === 'lumbung' ? 2 : 1,
             lumbung: s.type === 'lumbung' ? 1 : 0,
