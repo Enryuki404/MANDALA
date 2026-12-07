@@ -1,5 +1,5 @@
 import React from 'react';
-import { Hammer, Home, PackageCheck, Shield, Swords, Truck, X } from 'lucide-react';
+import { Crosshair, Hammer, Home, PackageCheck, Shield, Swords, Truck, X } from 'lucide-react';
 import {
   BUILDING_COSTS,
   UNIT_COSTS,
@@ -42,6 +42,7 @@ interface NodeInspectorProps {
   onBuildMountainPass: (nodeId: string) => void;
   onOpenMusyawarah: () => void;
   onEnterCity: (nodeId: string) => void;
+  onViewFactionTerritory?: (factionId: string) => void;
 }
 
 const BUILDING_LABELS: { key: BuildingType; label: string; desc: string }[] = [
@@ -78,6 +79,7 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
   onBuildMountainPass,
   onOpenMusyawarah,
   onEnterCity,
+  onViewFactionTerritory,
 }) => {
   const node = state.nodes[nodeId];
   if (!node) return null;
@@ -172,6 +174,28 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
           >
             <Home size={15} />
             Masuk Kota
+          </button>
+        )}
+
+        {node.ownerFactionId && ownerDef && onViewFactionTerritory && (
+          <button
+            onClick={() => onViewFactionTerritory(node.ownerFactionId!)}
+            className="btn-ghost"
+            style={{
+              width: '100%',
+              padding: '8px 12px',
+              borderRadius: 9,
+              fontSize: 12.5,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 7,
+              flexShrink: 0,
+              borderColor: `${ownerDef.color}88`,
+            }}
+          >
+            <Crosshair size={14} style={{ color: ownerDef.color }} />
+            Lihat Wilayah Fraksi
           </button>
         )}
 

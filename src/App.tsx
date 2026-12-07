@@ -9,7 +9,7 @@ import { PlacementConfirmPanel } from './components/PlacementConfirmPanel';
 import { QuestTracker } from './components/QuestTracker';
 import { TopHud } from './components/TopHud';
 import { VillageViewCanvas } from './components/VillageViewCanvas';
-import { WorldMapCanvas } from './components/WorldMapCanvas';
+import { MapLayerState, WorldMapCanvas } from './components/WorldMapCanvas';
 import {
   advanceToNextSiegeWindow,
   buildBridge,
@@ -71,6 +71,17 @@ export function App() {
   const [placementState, setPlacementState] = useState<GameState | null>(null);
   const [placementSelectedNodeId, setPlacementSelectedNodeId] = useState<string | null>(null);
   const [focusTerritoryTrigger, setFocusTerritoryTrigger] = useState<number>(0);
+  const [mapLayer, setMapLayer] = useState<MapLayerState>({ mode: 'nusantara', factionId: null });
+  const [focusFactionRequest, setFocusFactionRequest] = useState<{
+    factionId: string;
+    seq: number;
+  } | null>(null);
+  const [exitToNusantaraTrigger, setExitToNusantaraTrigger] = useState<number>(0);
+  const [returnCityFocus, setReturnCityFocus] = useState<{
+    nodeId: string;
+    factionId: string;
+    seq: number;
+  } | null>(null);
   const [viewMode, setViewMode] = useState<'village' | 'world'>('world');
   const [activeVillageNodeId, setActiveVillageNodeId] = useState<string | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
@@ -110,6 +121,9 @@ export function App() {
     setGameState(null);
     setPlacementState(preview);
     setPlacementSelectedNodeId(null);
+    setMapLayer({ mode: 'nusantara', factionId: null });
+    setFocusFactionRequest(null);
+    setReturnCityFocus(null);
     setViewMode('world');
     setActiveVillageNodeId(null);
     setSelectedNodeId(null);
@@ -127,6 +141,7 @@ export function App() {
     setPlacementState(null);
     setPlacementSelectedNodeId(null);
     setGameState(initial);
+    setReturnCityFocus(null);
     setViewMode('world');
     setActiveVillageNodeId(initial.playerVillage.homeNodeId);
     setSelectedNodeId(initial.playerVillage.homeNodeId);
@@ -158,6 +173,9 @@ export function App() {
     setPlacementState(null);
     setPlacementSelectedNodeId(null);
     setGameState(savedPreview);
+    setMapLayer({ mode: 'nusantara', factionId: null });
+    setFocusFactionRequest(null);
+    setReturnCityFocus(null);
     setViewMode('world');
     setActiveVillageNodeId(savedPreview.playerVillage.homeNodeId);
     setSelectedNodeId(savedPreview.playerVillage.homeNodeId);
@@ -240,12 +258,43 @@ export function App() {
     prevBattleCountRef.current = gameState.battleEffects.length;
   }, [gameState?.activeDisasters.length, gameState?.battleEffects.length]);
 
+  // Exit Layer 3 (VillageViewCanvas) -> return to Layer 2 of player faction centered on the city node just left
+  const exitVillageToWorld = (stateSnapshot: GameState | null, nodeIdOverride?: string) => {
+    setDispatchMode('none');
+    if (!stateSnapshot) {
+      setViewMode('world');
+      return;
+    }
+    const leftNodeId = nodeIdOverride ?? activeVillageNodeId ?? stateSnapshot.playerVillage.homeNodeId;
+    const hasPlayerOwnedNodes = Object.values(stateSnapshot.nodes).some(
+      (n) => n.ownerFactionId === stateSnapshot.playerFactionId,
+    );
+    if (hasPlayerOwnedNodes) {
+      if (
+        selectedNodeId &&
+        stateSnapshot.nodes[selectedNodeId]?.ownerFactionId !== stateSnapshot.playerFactionId
+      ) {
+        setSelectedNodeId(null);
+      }
+      setMapLayer({ mode: 'fraksi', factionId: stateSnapshot.playerFactionId });
+      setReturnCityFocus((prev) => ({
+        nodeId: leftNodeId,
+        factionId: stateSnapshot.playerFactionId,
+        seq: (prev?.seq ?? 0) + 1,
+      }));
+    } else {
+      setMapLayer({ mode: 'nusantara', factionId: null });
+      setReturnCityFocus(null);
+    }
+    setViewMode('world');
+  };
+
   // If the currently viewed village node stops being owned by the player, return to world map
   useEffect(() => {
     if (!gameState || viewMode !== 'village' || !activeVillageNodeId) return;
     const node = gameState.nodes[activeVillageNodeId];
     if (!node || node.ownerFactionId !== gameState.playerFactionId) {
-      setViewMode('world');
+      exitVillageToWorld(gameState, activeVillageNodeId);
       showToast('Wilayah yang sedang dibuka tidak lagi berada di bawah kendali fraksimu.');
     }
   }, [gameState, viewMode, activeVillageNodeId]);
@@ -468,6 +517,27 @@ export function App() {
             }}
             onUpgradeTier={() => handleActionResult(upgradeFactionTier(gameState), playUpgrade)}
             onFocusDisaster={(nid) => {
+              const targetNode = gameState.nodes[nid];
+              if (targetNode && targetNode.ownerFactionId === gameState.playerFactionId) {
+                setMapLayer({ mode: 'fraksi', factionId: gameState.playerFactionId });
+                setReturnCityFocus((prev) => ({
+                  nodeId: nid,
+                  factionId: gameState.playerFactionId,
+                  seq: (prev?.seq ?? 0) + 1,
+                }));
+                if (viewMode === 'world') {
+                  setFocusFactionRequest((prev) => ({
+                    factionId: gameState.playerFactionId,
+                    seq: (prev?.seq ?? 0) + 1,
+                  }));
+                }
+              } else {
+                setMapLayer({ mode: 'nusantara', factionId: null });
+                setReturnCityFocus(null);
+                if (viewMode === 'world' && mapLayer.mode === 'fraksi') {
+                  setExitToNusantaraTrigger((n) => n + 1);
+                }
+              }
               setViewMode('world');
               setSelectedNodeId(nid);
             }}
@@ -534,6 +604,11 @@ export function App() {
             eligibleNodeIds={isPlacementPhase ? eligibleNodeIds : undefined}
             placementFocusRegion={isPlacementPhase ? placementHomeRegion : null}
             focusTerritoryTrigger={focusTerritoryTrigger}
+            mapLayer={isPlacementPhase ? undefined : mapLayer}
+            onMapLayerChange={isPlacementPhase ? undefined : setMapLayer}
+            focusFactionRequest={isPlacementPhase ? null : focusFactionRequest}
+            exitToNusantaraTrigger={isPlacementPhase ? 0 : exitToNusantaraTrigger}
+            returnCityFocus={isPlacementPhase ? null : returnCityFocus}
             onSelectNode={(id) => {
               playClick();
               if (isPlacementPhase) {
@@ -575,7 +650,11 @@ export function App() {
                 handleEnterVillage(gameState.playerVillage.homeNodeId);
               } else {
                 playClick();
-                setViewMode(target);
+                if (viewMode === 'village') {
+                  exitVillageToWorld(gameState);
+                } else {
+                  setViewMode(target);
+                }
               }
             }}
           />
@@ -587,8 +666,7 @@ export function App() {
             onClick={() => {
               if (viewMode === 'village') {
                 playClick();
-                setDispatchMode('none');
-                setViewMode('world');
+                exitVillageToWorld(gameState);
               } else {
                 handleEnterVillage(gameState.playerVillage.homeNodeId);
               }
@@ -669,7 +747,12 @@ export function App() {
             onRecruit={(nid, u, amt) =>
               handleActionResult(recruitTroops(gameState, nid, u, amt), playRecruit)
             }
-            onStartDispatchArmy={() => setDispatchMode('army')}
+            onStartDispatchArmy={() => {
+              setDispatchMode('army');
+              if (mapLayer.mode === 'fraksi') {
+                setExitToNusantaraTrigger((n) => n + 1);
+              }
+            }}
             onStartDispatchConvoy={() => setDispatchMode('convoy')}
             onAttackSelectedFromNearest={handleAttackFromNearest}
             onStabilizeNode={(nid) =>
@@ -685,6 +768,11 @@ export function App() {
             }
             onOpenMusyawarah={() => setOpenModal('musyawarah')}
             onEnterCity={handleEnterVillage}
+            onViewFactionTerritory={(fid) => {
+              playClick();
+              setDispatchMode('none');
+              setFocusFactionRequest((prev) => ({ factionId: fid, seq: (prev?.seq ?? 0) + 1 }));
+            }}
           />
         )}
       </main>
