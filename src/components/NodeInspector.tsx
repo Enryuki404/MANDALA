@@ -1,5 +1,5 @@
 import React from 'react';
-import { Hammer, PackageCheck, Shield, Swords, Truck, X } from 'lucide-react';
+import { Hammer, Home, PackageCheck, Shield, Swords, Truck, X } from 'lucide-react';
 import {
   BUILDING_COSTS,
   UNIT_COSTS,
@@ -41,6 +41,7 @@ interface NodeInspectorProps {
   onDestroyBridge: (edgeId: string) => void;
   onBuildMountainPass: (nodeId: string) => void;
   onOpenMusyawarah: () => void;
+  onEnterCity: () => void;
 }
 
 const BUILDING_LABELS: { key: BuildingType; label: string; desc: string }[] = [
@@ -76,6 +77,7 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
   onDestroyBridge,
   onBuildMountainPass,
   onOpenMusyawarah,
+  onEnterCity,
 }) => {
   const node = state.nodes[nodeId];
   if (!node) return null;
@@ -83,6 +85,7 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
   const activeDisaster = state.activeDisasters.find((d) => d.nodeId === nodeId);
 
   const isPlayerOwned = node.ownerFactionId === state.playerFactionId;
+  const isPlayerHomeNode = node.id === state.playerVillage.homeNodeId && isPlayerOwned;
   const ownerDef = node.ownerFactionId ? FACTIONS_BY_ID[node.ownerFactionId] : null;
   const rel = node.ownerFactionId
     ? getRelation(state, state.playerFactionId, node.ownerFactionId)
@@ -152,6 +155,27 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
 
       {/* Body */}
       <div style={{ padding: 14, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 14 }}>
+        {isPlayerHomeNode && (
+          <button
+            onClick={onEnterCity}
+            className="btn-gold"
+            style={{
+              width: '100%',
+              padding: '9px 12px',
+              borderRadius: 9,
+              fontSize: 13,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 7,
+              flexShrink: 0,
+            }}
+          >
+            <Home size={15} />
+            Masuk Kota
+          </button>
+        )}
+
         {/* Terrain Info Panel (mandatory UI) */}
         <TerrainPanel
           state={state}

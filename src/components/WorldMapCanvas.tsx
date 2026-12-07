@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { BookOpen, Layers, LocateFixed, X, ZoomIn, ZoomOut } from 'lucide-react';
+import { BookOpen, Flag, Layers, LocateFixed, X, ZoomIn, ZoomOut } from 'lucide-react';
 import {
   CONVOY_TROOPS,
   RoutePlan,
@@ -20,6 +20,7 @@ interface WorldMapCanvasProps {
   dispatchRatio?: number;
   showSupplyOverlay: boolean;
   onSelectNode: (nodeId: string) => void;
+  onEnterCity: () => void;
   onDispatchTarget: (targetNodeId: string) => void;
   onCancelDispatch: () => void;
 }
@@ -59,6 +60,235 @@ function hexToRgb(hex: string): [number, number, number] {
   return [(num >> 16) & 255, (num >> 8) & 255, num & 255];
 }
 
+function chaikinClosed(pts: [number, number][], iterations: number): [number, number][] {
+  let curr = pts;
+  for (let it = 0; it < iterations; it++) {
+    const n = curr.length;
+    if (n < 3) break;
+    const next: [number, number][] = new Array(n * 2);
+    for (let i = 0; i < n; i++) {
+      const p0 = curr[i];
+      const p1 = curr[(i + 1) % n];
+      next[i * 2] = [0.75 * p0[0] + 0.25 * p1[0], 0.75 * p0[1] + 0.25 * p1[1]];
+      next[i * 2 + 1] = [0.25 * p0[0] + 0.75 * p1[0], 0.25 * p0[1] + 0.75 * p1[1]];
+    }
+    curr = next;
+  }
+  return curr;
+}
+
+function traceFactionBoundaryLoops(
+  cellFaction: Int16Array,
+  gw: number,
+  gh: number,
+  factionCount: number,
+): [number, number][][][] {
+  const stride = gw + 1;
+  // Direction encoding: 0 = E (+1,0), 1 = S (0,+1), 2 = W (-1,0), 3 = N (0,-1)
+  const dirOffsets = [1, stride, -1, -stride];
+  const edgeMaps: Map<number, number[]>[] = Array.from(
+    { length: factionCount },
+    () => new Map<number, number[]>(),
+  );
+
+  const addEdge = (fIdx: number, fromKey: number, dir: number) => {
+    const map = edgeMaps[fIdx];
+    const list = map.get(fromKey);
+    if (list) list.push(dir);
+    else map.set(fromKey, [dir]);
+  };
+
+  for (let gy = 0; gy < gh; gy++) {
+    const rowOff = gy * gw;
+    const vRow = gy * stride;
+    const vNextRow = vRow + stride;
+    for (let gx = 0; gx < gw; gx++) {
+      const f = cellFaction[rowOff + gx];
+      if (f < 0) continue;
+
+      if (gy === 0 || cellFaction[rowOff - gw + gx] !== f) {
+        addEdge(f, vRow + gx, 0);
+      }
+      if (gx + 1 >= gw || cellFaction[rowOff + gx + 1] !== f) {
+        addEdge(f, vRow + gx + 1, 1);
+      }
+      if (gy + 1 >= gh || cellFaction[rowOff + gw + gx] !== f) {
+        addEdge(f, vNextRow + gx + 1, 2);
+      }
+      if (gx === 0 || cellFaction[rowOff + gx - 1] !== f) {
+        addEdge(f, vNextRow + gx, 3);
+      }
+    }
+  }
+
+  const allLoops: [number, number][][][] = Array.from({ length: factionCount }, () => []);
+  const maxSteps = (gw + 1) * (gh + 1) * 4;
+
+  for (let f = 0; f < factionCount; f++) {
+    const map = edgeMaps[f];
+    while (map.size > 0) {
+      const firstEntry = map.entries().next().value;
+      if (!firstEntry) break;
+      const startKey = firstEntry[0];
+      const startDirs = firstEntry[1];
+      let dir = startDirs.pop()!;
+      if (startDirs.length === 0) map.delete(startKey);
+
+      const rawLoop: [number, number][] = [];
+      let currKey = startKey;
+      let steps = 0;
+
+      while (steps < maxSteps) {
+        const vx = currKey % stride;
+        const vy = (currKey - vx) / stride;
+        rawLoop.push([vx * OVERLAY_CELL, vy * OVERLAY_CELL]);
+
+        currKey = currKey + dirOffsets[dir];
+        steps++;
+        if (currKey === startKey) break;
+
+        const nextDirs = map.get(currKey);
+        if (!nextDirs || nextDirs.length === 0) break;
+
+        let chosenIdx = 0;
+        if (nextDirs.length > 1) {
+          // Prefer right-turn at pinch vertices to keep loops non-intersecting
+          const pref = [(dir + 1) & 3, dir, (dir + 3) & 3, (dir + 2) & 3];
+          for (const pDir of pref) {
+            const found = nextDirs.indexOf(pDir);
+            if (found >= 0) {
+              chosenIdx = found;
+              break;
+            }
+          }
+        }
+        dir = nextDirs[chosenIdx];
+        nextDirs.splice(chosenIdx, 1);
+        if (nextDirs.length === 0) map.delete(currKey);
+      }
+
+      if (rawLoop.length >= 3) {
+        allLoops[f].push(chaikinClosed(rawLoop, 2));
+      }
+    }
+  }
+
+  return allLoops;
+}
+
+function buildFactionTerritoryCanvases(
+  owner: Int16Array,
+  gw: number,
+  gh: number,
+  nodeIds: string[],
+  nodes: Record<string, MapNode>,
+): { fillCanvas: HTMLCanvasElement; borderCanvas: HTMLCanvasElement } | null {
+  const fillCanvas = document.createElement('canvas');
+  fillCanvas.width = WORLD_WIDTH;
+  fillCanvas.height = WORLD_HEIGHT;
+  const fctx = fillCanvas.getContext('2d');
+
+  const borderCanvas = document.createElement('canvas');
+  borderCanvas.width = WORLD_WIDTH;
+  borderCanvas.height = WORLD_HEIGHT;
+  const bctx = borderCanvas.getContext('2d');
+
+  if (!fctx || !bctx) return null;
+
+  const activeFactions: string[] = [];
+  const factionToIdx = new Map<string, number>();
+  const nodeToFactionIdx = new Int16Array(nodeIds.length);
+  nodeToFactionIdx.fill(-1);
+
+  for (let i = 0; i < nodeIds.length; i++) {
+    const fid = nodes[nodeIds[i]]?.ownerFactionId ?? null;
+    if (!fid) continue;
+    let fIdx = factionToIdx.get(fid);
+    if (fIdx === undefined) {
+      fIdx = activeFactions.length;
+      factionToIdx.set(fid, fIdx);
+      activeFactions.push(fid);
+    }
+    nodeToFactionIdx[i] = fIdx;
+  }
+
+  if (activeFactions.length === 0) {
+    return { fillCanvas, borderCanvas };
+  }
+
+  const cellFaction = new Int16Array(gw * gh);
+  cellFaction.fill(-1);
+  for (let i = 0; i < owner.length; i++) {
+    const nIdx = owner[i];
+    if (nIdx >= 0 && nIdx < nodeToFactionIdx.length) {
+      cellFaction[i] = nodeToFactionIdx[nIdx];
+    }
+  }
+
+  const loopsByFaction = traceFactionBoundaryLoops(cellFaction, gw, gh, activeFactions.length);
+  const pathsByFaction: Path2D[] = loopsByFaction.map((loops) => {
+    const path = new Path2D();
+    for (const loop of loops) {
+      if (loop.length < 3) continue;
+      path.moveTo(loop[0][0], loop[0][1]);
+      for (let i = 1; i < loop.length; i++) {
+        path.lineTo(loop[i][0], loop[i][1]);
+      }
+      path.closePath();
+    }
+    return path;
+  });
+
+  // 1. Soft territory fill (opacity ~0.20, drawn under terrain overlay)
+  fctx.globalAlpha = 0.2;
+  for (let f = 0; f < activeFactions.length; f++) {
+    const fDef = FACTIONS_BY_ID[activeFactions[f]];
+    if (!fDef) continue;
+    fctx.fillStyle = fDef.color;
+    fctx.fill(pathsByFaction[f], 'evenodd');
+  }
+
+  // 2. Crisp Polytopia-style territory borders (drawn above terrain overlay)
+  bctx.lineJoin = 'round';
+  bctx.lineCap = 'round';
+
+  // Pass 1: thin dark outer rim around every faction territory
+  bctx.strokeStyle = 'rgba(5, 16, 13, 0.85)';
+  bctx.lineWidth = 2.4;
+  for (let f = 0; f < activeFactions.length; f++) {
+    bctx.stroke(pathsByFaction[f]);
+  }
+
+  // Pass 2: inner ~3px colored border clipped to each faction so adjacent rivals sit cleanly side-by-side
+  for (let f = 0; f < activeFactions.length; f++) {
+    const fDef = FACTIONS_BY_ID[activeFactions[f]];
+    if (!fDef) continue;
+    const path = pathsByFaction[f];
+
+    bctx.save();
+    bctx.clip(path, 'evenodd');
+
+    // Subtle dark inner edge for contrast against light terrain
+    bctx.strokeStyle = 'rgba(5, 16, 13, 0.58)';
+    bctx.lineWidth = 8.8;
+    bctx.stroke(path);
+
+    // Main ~3px faction-colored border band
+    bctx.strokeStyle = fDef.color;
+    bctx.lineWidth = 7.4;
+    bctx.stroke(path);
+
+    // Thin dark outer lip separating adjacent faction borders cleanly
+    bctx.strokeStyle = 'rgba(5, 16, 13, 0.85)';
+    bctx.lineWidth = 1.4;
+    bctx.stroke(path);
+
+    bctx.restore();
+  }
+
+  return { fillCanvas, borderCanvas };
+}
+
 export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
   state,
   selectedNodeId,
@@ -66,6 +296,7 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
   dispatchRatio = 0.65,
   showSupplyOverlay,
   onSelectNode,
+  onEnterCity,
   onDispatchTarget,
   onCancelDispatch,
 }) => {
@@ -74,11 +305,15 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
   const mapImgRef = useRef<HTMLImageElement | null>(null);
   const mapLoadedRef = useRef<boolean>(false);
   const terrainOverlayRef = useRef<HTMLCanvasElement | null>(null);
+  const factionFillRef = useRef<HTMLCanvasElement | null>(null);
+  const factionBorderRef = useRef<HTMLCanvasElement | null>(null);
   const cellOwnerRef = useRef<Int16Array | null>(null);
   const cellGridDimsRef = useRef<{ gw: number; gh: number }>({ gw: 0, gh: 0 });
   const nodeIdsRef = useRef<string[]>([]);
 
   const [showTerrainOverlay, setShowTerrainOverlay] = useState(true);
+  const [showFactionOverlay, setShowFactionOverlay] = useState(true);
+  const [gridReady, setGridReady] = useState(false);
   const [showLegend, setShowLegend] = useState(false);
 
   useEffect(() => {
@@ -170,6 +405,7 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
         terrainOverlayRef.current = outCanvas;
         cellOwnerRef.current = owner;
         cellGridDimsRef.current = { gw, gh };
+        setGridReady(true);
       } catch {
         // ignore tainted canvas if any
       }
@@ -182,6 +418,31 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
 
   const stateRef = useRef(state);
   stateRef.current = state;
+
+  // Rebuild cached faction territory fill & border offscreen canvases only when node ownership changes
+  const ownershipSignature = useMemo(() => {
+    const ids = Object.keys(state.nodes).sort();
+    return ids.map((id) => `${id}:${state.nodes[id].ownerFactionId ?? ''}`).join('|');
+  }, [state.nodes]);
+
+  useEffect(() => {
+    if (!gridReady) return;
+    const owner = cellOwnerRef.current;
+    const { gw, gh } = cellGridDimsRef.current;
+    if (!owner || gw === 0 || gh === 0) return;
+
+    const built = buildFactionTerritoryCanvases(
+      owner,
+      gw,
+      gh,
+      nodeIdsRef.current,
+      stateRef.current.nodes,
+    );
+    if (built) {
+      factionFillRef.current = built.fillCanvas;
+      factionBorderRef.current = built.borderCanvas;
+    }
+  }, [gridReady, ownershipSignature]);
 
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const hoveredRef = useRef<string | null>(null);
@@ -202,6 +463,7 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
     dispatchMode,
     showSupplyOverlay,
     showTerrainOverlay,
+    showFactionOverlay,
     previewRoute,
   });
   propsRef.current = {
@@ -209,6 +471,7 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
     dispatchMode,
     showSupplyOverlay,
     showTerrainOverlay,
+    showFactionOverlay,
     previewRoute,
   };
 
@@ -305,6 +568,7 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
         dispatchMode: dispMode,
         showSupplyOverlay: showSupply,
         showTerrainOverlay: showTerrain,
+        showFactionOverlay: showFaction,
         previewRoute: routePrev,
       } = propsRef.current;
       const hovId = hoveredRef.current;
@@ -331,11 +595,17 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
       ctx.translate(cam.x, cam.y);
       ctx.scale(cam.zoom, cam.zoom);
 
-      // 2. Painted Nusantara Archipelago Map + Coastline-clipped Terrain Overlay
+      // 2. Painted Nusantara Archipelago Map + Faction Territory Fill + Terrain Overlay + Faction Borders
       if (mapLoadedRef.current && mapImgRef.current) {
         ctx.drawImage(mapImgRef.current, 0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+        if (showFaction && factionFillRef.current) {
+          ctx.drawImage(factionFillRef.current, 0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+        }
         if (showTerrain && terrainOverlayRef.current) {
           ctx.drawImage(terrainOverlayRef.current, 0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+        }
+        if (showFaction && factionBorderRef.current) {
+          ctx.drawImage(factionBorderRef.current, 0, 0, WORLD_WIDTH, WORLD_HEIGHT);
         }
       } else {
         ctx.fillStyle = '#072a25';
@@ -903,6 +1173,22 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
     }
   };
 
+  const handleDoubleClick = (e: React.MouseEvent) => {
+    if (dispatchMode !== 'none') return;
+    const { wx, wy } = screenToWorld(e.clientX, e.clientY);
+    const hit = findNodeAt(wx, wy);
+    if (!hit) return;
+
+    if (
+      hit.id === state.playerVillage.homeNodeId &&
+      hit.ownerFactionId === state.playerFactionId
+    ) {
+      onEnterCity();
+    } else {
+      onSelectNode(hit.id);
+    }
+  };
+
   const handleWheel = (e: React.WheelEvent) => {
     e.preventDefault();
     const canvas = canvasRef.current;
@@ -939,6 +1225,7 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
         onMouseDown={handleMouseDown}
         onMouseMove={handleMouseMove}
         onMouseUp={handleMouseUp}
+        onDoubleClick={handleDoubleClick}
         onMouseLeave={() => {
           dragRef.current.active = false;
           setHoveredNodeId(null);
@@ -982,6 +1269,23 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
           >
             <Layers size={14} />
             Lapisan Terrain {showTerrainOverlay ? 'ON' : 'OFF'}
+          </button>
+          <button
+            onClick={() => setShowFactionOverlay((v) => !v)}
+            className="btn-ghost"
+            style={{
+              padding: '6px 10px',
+              borderRadius: 8,
+              fontSize: 11,
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              borderColor: showFactionOverlay ? 'var(--gold-bright)' : undefined,
+              color: showFactionOverlay ? 'var(--gold-bright)' : undefined,
+            }}
+          >
+            <Flag size={14} />
+            Wilayah Fraksi {showFactionOverlay ? 'ON' : 'OFF'}
           </button>
           <button
             onClick={() => setShowLegend((v) => !v)}
@@ -1244,6 +1548,12 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
               {hoveredNode.mountainPass && <span style={{ color: '#fde68a' }}>⛰️ Celah Gunung</span>}
             </div>
           )}
+          {hoveredNode.id === state.playerVillage.homeNodeId &&
+            hoveredNode.ownerFactionId === state.playerFactionId && (
+              <div style={{ marginTop: 4, fontSize: 10.5, color: 'var(--gold-bright)', fontWeight: 600 }}>
+                🏠 Klik 2x untuk masuk Desaku
+              </div>
+            )}
         </div>
       )}
 

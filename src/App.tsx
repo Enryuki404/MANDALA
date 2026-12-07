@@ -231,6 +231,12 @@ export function App() {
     setPendingBattle({ fromNodeId: best.fromNodeId, toNodeId: targetNodeId, ratio: dispatchRatio });
   };
 
+  const handleEnterVillage = () => {
+    playClick();
+    setDispatchMode('none');
+    setViewMode('village');
+  };
+
   const activeBattlePreview = pendingBattle
     ? previewBattle(gameState, pendingBattle.fromNodeId, pendingBattle.toNodeId, pendingBattle.ratio)
     : null;
@@ -322,6 +328,7 @@ export function App() {
               playClick();
               setSelectedNodeId(id);
             }}
+            onEnterCity={handleEnterVillage}
             onDispatchTarget={handleDispatchTarget}
             onCancelDispatch={() => setDispatchMode('none')}
           />
@@ -380,7 +387,7 @@ export function App() {
             style={{
               position: 'absolute',
               top: viewMode === 'village' ? 76 : 12,
-              left: viewMode === 'village' ? 14 : 292,
+              left: viewMode === 'village' ? 14 : 440,
               maxWidth: viewMode === 'village' ? 420 : 380,
               padding: '8px 12px',
               borderRadius: 10,
@@ -431,6 +438,7 @@ export function App() {
               handleActionResult(buildMountainPass(gameState, nid), playUpgrade)
             }
             onOpenMusyawarah={() => setOpenModal('musyawarah')}
+            onEnterCity={handleEnterVillage}
           />
         )}
       </main>
