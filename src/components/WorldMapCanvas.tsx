@@ -22,7 +22,9 @@ import {
 import { DisasterType, GameState, IslandRegion, MapNode, ResourceType, SupplyStatus } from '../game/types';
 
 const MIN_ZOOM = 0.42;
-const MAX_ZOOM = 1.8;
+const MAX_ZOOM = 3.0;
+const LABEL_ZOOM_IMPORTANT = 0.9;
+const LABEL_ZOOM_ALL = 1.6;
 
 interface WorldMapCanvasProps {
   state: GameState;
@@ -546,9 +548,13 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
   const animateCameraTo = useCallback(
     (target: { x: number; y: number; zoom: number }, durationMs = 600) => {
       cancelCameraAnim();
+      const clampedTarget = {
+        ...target,
+        zoom: Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, target.zoom)),
+      };
       if (durationMs <= 0) {
-        cameraRef.current = target;
-        setCamera(target);
+        cameraRef.current = clampedTarget;
+        setCamera(clampedTarget);
         return;
       }
 
@@ -560,9 +566,9 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
         // Smooth cubic ease-out
         const eased = 1 - Math.pow(1 - rawT, 3);
         const next = {
-          x: start.x + (target.x - start.x) * eased,
-          y: start.y + (target.y - start.y) * eased,
-          zoom: start.zoom + (target.zoom - start.zoom) * eased,
+          x: start.x + (clampedTarget.x - start.x) * eased,
+          y: start.y + (clampedTarget.y - start.y) * eased,
+          zoom: start.zoom + (clampedTarget.zoom - start.zoom) * eased,
         };
         cameraRef.current = next;
         setCamera(next);
@@ -1187,12 +1193,20 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
           node.y + 0.5,
         );
 
-        // Node Label (visible nicely on capitals, eligible placement nodes, or zoomed in / hovered / selected)
-        if (
+        // Node Label (tiered by zoom: <0.9 capitals/selected/hovered; 0.9–<1.6 +pelabuhan/lumbung; >=1.6 all)
+        const isCapitalNode = node.isCapital || node.type === 'ibukota';
+        const isImportantNode = node.type === 'pelabuhan' || node.type === 'lumbung';
+        const showNodeLabel =
           isEligiblePlacement ||
           (isPlacement && node.id === playerCapId) ||
-          (!isPlacement && (node.isCapital || isSelected || isHovered || cam.zoom >= 0.72))
-        ) {
+          (!isPlacement &&
+            (isCapitalNode ||
+              isSelected ||
+              isHovered ||
+              (cam.zoom >= LABEL_ZOOM_IMPORTANT && isImportantNode) ||
+              cam.zoom >= LABEL_ZOOM_ALL));
+
+        if (showNodeLabel) {
           const baseLabel = node.name.split(' (')[0];
           const label = isPlacement && node.id === playerCapId ? `${baseLabel} (Ibukota)` : baseLabel;
           ctx.font =
