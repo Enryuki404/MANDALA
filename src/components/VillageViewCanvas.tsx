@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpCircle,
   Award,
@@ -31,7 +31,9 @@ import {
   RESOURCE_ICON,
   RESOURCE_LABEL,
   TERRAIN_DEFS,
+  VILLAGE_TILE_INFO,
   getNodeProductionModLines,
+  getVillageTileType,
   pctText,
 } from '../game/terrain';
 import {
@@ -58,6 +60,8 @@ interface VillageViewCanvasProps {
 
 const VILLAGE_VW = 1200;
 const VILLAGE_VH = 675;
+const VILLAGE_CANVAS_BG = '#081e1a'; // matches --bg-emerald UI backdrop
+const TERRAIN_CACHE_SCALE = 2;
 
 // Isometric Diamond Grid geometry centered on sunlit central Nusantara meadow
 const ORIGIN_X = 560;
@@ -96,6 +100,244 @@ function traceIsoDiamond(
   ctx.lineTo(bottom.sx, bottom.sy);
   ctx.lineTo(left.sx, left.sy);
   ctx.closePath();
+}
+
+function tileSeedHash(gx: number, gy: number, salt = 0): number {
+  let h =
+    Math.imul(gx + 1, 374761393) ^
+    Math.imul(gy + 1, 668265263) ^
+    Math.imul(salt + 1, 1442695041);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  h = h ^ (h >>> 16);
+  return (h >>> 0) / 4294967295;
+}
+
+function adjustHexBrightness(hex: string, factor: number): string {
+  const clean = hex.replace('#', '');
+  const num = parseInt(clean, 16);
+  const r = Math.max(0, Math.min(255, Math.round(((num >> 16) & 255) * factor)));
+  const g = Math.max(0, Math.min(255, Math.round(((num >> 8) & 255) * factor)));
+  const b = Math.max(0, Math.min(255, Math.round((num & 255) * factor)));
+  return `rgb(${r}, ${g}, ${b})`;
+}
+
+function drawTileDecoration(
+  ctx: CanvasRenderingContext2D,
+  gx: number,
+  gy: number,
+) {
+  const tileType = getVillageTileType(gx, gy);
+
+  if (tileType === 'H') {
+    // 1-3 simple miniature trees (darker green triangle/circle canopy over short trunk)
+    const treeCount = 1 + Math.floor(tileSeedHash(gx, gy, 10) * 3);
+    const slots: [number, number][] = [
+      [0.32, 0.34],
+      [0.68, 0.36],
+      [0.5, 0.68],
+    ];
+    const startSlot = Math.floor(tileSeedHash(gx, gy, 11) * slots.length);
+    const trees: { u: number; v: number; isRound: boolean; scale: number }[] = [];
+    for (let i = 0; i < treeCount; i++) {
+      const [su, sv] = slots[(startSlot + i) % slots.length];
+      const ju = (tileSeedHash(gx, gy, 12 + i * 3) - 0.5) * 0.14;
+      const jv = (tileSeedHash(gx, gy, 13 + i * 3) - 0.5) * 0.14;
+      const isRound = tileSeedHash(gx, gy, 14 + i * 3) > 0.58;
+      const scale = 0.85 + tileSeedHash(gx, gy, 15 + i * 3) * 0.3;
+      trees.push({ u: su + ju, v: sv + jv, isRound, scale });
+    }
+    trees.sort((a, b) => a.u + a.v - (b.u + b.v));
+
+    for (const t of trees) {
+      const pos = gridToScreen(gx + t.u, gy + t.v);
+      const s = t.scale;
+      ctx.fillStyle = 'rgba(12, 42, 24, 0.26)';
+      ctx.beginPath();
+      ctx.ellipse(pos.sx, pos.sy + 0.5, 4.2 * s, 2.0 * s, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#5c4028';
+      ctx.fillRect(pos.sx - 1.0 * s, pos.sy - 3.6 * s, 2.0 * s, 4.0 * s);
+
+      ctx.fillStyle = t.isRound ? '#1c5a33' : '#184e2c';
+      if (t.isRound) {
+        ctx.beginPath();
+        ctx.arc(pos.sx, pos.sy - 7.0 * s, 4.6 * s, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.beginPath();
+        ctx.moveTo(pos.sx, pos.sy - 13.5 * s);
+        ctx.lineTo(pos.sx + 4.8 * s, pos.sy - 3.2 * s);
+        ctx.lineTo(pos.sx - 4.8 * s, pos.sy - 3.2 * s);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+    return;
+  }
+
+  if (tileType === 'A') {
+    // 1-2 thin lighter-blue wave lines
+    const waveCount = tileSeedHash(gx, gy, 20) > 0.42 ? 2 : 1;
+    const c = gridToScreen(gx + 0.5, gy + 0.5);
+    ctx.strokeStyle = 'rgba(224, 242, 254, 0.62)';
+    ctx.lineWidth = 1.1;
+    ctx.lineCap = 'round';
+    for (let i = 0; i < waveCount; i++) {
+      const ox = (tileSeedHash(gx, gy, 21 + i * 2) - 0.5) * 10;
+      const oy =
+        waveCount === 1
+          ? (tileSeedHash(gx, gy, 22) - 0.5) * 4
+          : (i === 0 ? -3.2 : 3.2) + (tileSeedHash(gx, gy, 22 + i * 2) - 0.5) * 2;
+      const halfLen = 5.5 + tileSeedHash(gx, gy, 25 + i) * 2.5;
+      const wx = c.sx + ox;
+      const wy = c.sy + oy;
+      ctx.beginPath();
+      ctx.moveTo(wx - halfLen, wy);
+      ctx.quadraticCurveTo(wx - halfLen * 0.5, wy - 1.5, wx, wy);
+      ctx.quadraticCurveTo(wx + halfLen * 0.5, wy + 1.5, wx + halfLen, wy);
+      ctx.stroke();
+    }
+    return;
+  }
+
+  if (tileType === 'T') {
+    // 2-3 thin darker-green horizontal contour lines following the diamond shape
+    const lineCount = tileSeedHash(gx, gy, 30) > 0.45 ? 3 : 2;
+    const c = gridToScreen(gx + 0.5, gy + 0.5);
+    const hw = TILE_W / 2;
+    const hh = TILE_H / 2;
+    const offsets = lineCount === 3 ? [-0.46, 0, 0.46] : [-0.3, 0.3];
+    ctx.strokeStyle = 'rgba(66, 107, 49, 0.54)';
+    ctx.lineWidth = 1.15;
+    ctx.lineCap = 'round';
+    for (let i = 0; i < offsets.length; i++) {
+      const jitter = (tileSeedHash(gx, gy, 31 + i) - 0.5) * 0.08;
+      const t = offsets[i] + jitter;
+      const y = c.sy + t * hh;
+      const halfSpan = hw * (1 - Math.abs(t)) * 0.8;
+      ctx.beginPath();
+      ctx.moveTo(c.sx - halfSpan, y);
+      ctx.lineTo(c.sx + halfSpan, y);
+      ctx.stroke();
+    }
+    return;
+  }
+
+  if (tileType === 'S') {
+    // Several darker sand dots
+    const dotCount = 4 + Math.floor(tileSeedHash(gx, gy, 40) * 4);
+    ctx.fillStyle = 'rgba(176, 140, 74, 0.58)';
+    for (let i = 0; i < dotCount; i++) {
+      const u = 0.18 + tileSeedHash(gx, gy, 41 + i * 3) * 0.64;
+      const v = 0.18 + tileSeedHash(gx, gy, 42 + i * 3) * 0.64;
+      const r = 0.9 + tileSeedHash(gx, gy, 43 + i * 3) * 0.7;
+      const p = gridToScreen(gx + u, gy + v);
+      ctx.beginPath();
+      ctx.arc(p.sx, p.sy, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    return;
+  }
+
+  // P (Padang): occasional small grass tuft (2-3 short darker green blades) on a subset of tiles
+  if (tileSeedHash(gx, gy, 50) < 0.42) {
+    const u = 0.28 + tileSeedHash(gx, gy, 51) * 0.44;
+    const v = 0.28 + tileSeedHash(gx, gy, 52) * 0.44;
+    const p = gridToScreen(gx + u, gy + v);
+    const bladeCount = tileSeedHash(gx, gy, 53) > 0.45 ? 3 : 2;
+    ctx.strokeStyle = 'rgba(58, 112, 41, 0.72)';
+    ctx.lineWidth = 1.15;
+    ctx.lineCap = 'round';
+    const angles = bladeCount === 3 ? [-0.55, 0, 0.55] : [-0.42, 0.42];
+    for (let i = 0; i < angles.length; i++) {
+      const len = 4.2 + tileSeedHash(gx, gy, 54 + i) * 1.8;
+      const dx = Math.sin(angles[i]) * len;
+      const dy = -Math.cos(angles[i]) * len;
+      ctx.beginPath();
+      ctx.moveTo(p.sx, p.sy);
+      ctx.lineTo(p.sx + dx, p.sy + dy);
+      ctx.stroke();
+    }
+  }
+}
+
+function renderStaticVillageTerrain(
+  targetCanvas: HTMLCanvasElement,
+  occupiedTiles: Set<string>,
+) {
+  const ctx = targetCanvas.getContext('2d');
+  if (!ctx) return;
+
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, targetCanvas.width, targetCanvas.height);
+  ctx.scale(TERRAIN_CACHE_SCALE, TERRAIN_CACHE_SCALE);
+
+  // Pass 1: Solid flat isometric diamond tiles from VILLAGE_TILE_INFO + ±5% deterministic brightness variation
+  ctx.save();
+  traceIsoDiamond(ctx, 0, 0, VILLAGE_GRID_COLS);
+  ctx.clip();
+  ctx.lineWidth = 1.0;
+  ctx.lineJoin = 'round';
+  for (let gy = 0; gy < VILLAGE_GRID_ROWS; gy++) {
+    for (let gx = 0; gx < VILLAGE_GRID_COLS; gx++) {
+      const tileType = getVillageTileType(gx, gy);
+      const baseColor = VILLAGE_TILE_INFO[tileType].color;
+      const brightnessDelta = (tileSeedHash(gx, gy, 0) * 2 - 1) * 0.05;
+      const tileColor = adjustHexBrightness(baseColor, 1 + brightnessDelta);
+      traceIsoDiamond(ctx, gx, gy, 1);
+      ctx.fillStyle = tileColor;
+      ctx.fill();
+      // Match-color hairline stroke seals anti-aliasing seams between adjacent diamonds without visible grid lines
+      ctx.strokeStyle = tileColor;
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+
+  // Pass 2: Simple light-blue shoreline stroke on water ('A') diamond edges facing land tiles
+  ctx.save();
+  ctx.strokeStyle = '#bae6fd';
+  ctx.lineWidth = 1.8;
+  ctx.lineCap = 'round';
+  for (let gy = 0; gy < VILLAGE_GRID_ROWS; gy++) {
+    for (let gx = 0; gx < VILLAGE_GRID_COLS; gx++) {
+      if (getVillageTileType(gx, gy) !== 'A') continue;
+
+      const top = gridToScreen(gx, gy);
+      const right = gridToScreen(gx + 1, gy);
+      const bottom = gridToScreen(gx + 1, gy + 1);
+      const left = gridToScreen(gx, gy + 1);
+
+      const edges: [number, number, { sx: number; sy: number }, { sx: number; sy: number }][] = [
+        [gx, gy - 1, top, right],
+        [gx + 1, gy, right, bottom],
+        [gx, gy + 1, bottom, left],
+        [gx - 1, gy, left, top],
+      ];
+
+      for (const [nx, ny, p1, p2] of edges) {
+        if (nx < 0 || ny < 0 || nx >= VILLAGE_GRID_COLS || ny >= VILLAGE_GRID_ROWS) continue;
+        if (getVillageTileType(nx, ny) === 'A') continue;
+        ctx.beginPath();
+        ctx.moveTo(p1.sx, p1.sy);
+        ctx.lineTo(p2.sx, p2.sy);
+        ctx.stroke();
+      }
+    }
+  }
+  ctx.restore();
+
+  // Pass 3: Deterministic procedural micro-decorations (skipped on tiles occupied by buildings)
+  for (let gy = 0; gy < VILLAGE_GRID_ROWS; gy++) {
+    for (let gx = 0; gx < VILLAGE_GRID_COLS; gx++) {
+      if (occupiedTiles.has(`${gx},${gy}`)) continue;
+      drawTileDecoration(ctx, gx, gy);
+    }
+  }
+
+  ctx.restore();
 }
 
 const UNIT_BUTTONS: { key: UnitType; label: string; batch: number }[] = [
@@ -357,8 +599,7 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const bgImgRef = useRef<HTMLImageElement | null>(null);
-  const bgLoadedRef = useRef<boolean>(false);
+  const terrainCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const buildingSpritesRef = useRef<Partial<Record<VillageBuildingId, HTMLCanvasElement>>>({});
 
   const [toolMode, setToolMode] = useState<'select' | 'build' | 'move'>('select');
@@ -433,14 +674,31 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
   stateRef.current = state;
   const transformRef = useRef({ scale: 1, offsetX: 0, offsetY: 0 });
 
-  useEffect(() => {
-    const bg = new Image();
-    bg.src = '/assets/village-bg.jpg';
-    bg.onload = () => {
-      bgImgRef.current = bg;
-      bgLoadedRef.current = true;
-    };
+  const occupiedTilesKey = useMemo(() => {
+    const keys: string[] = [];
+    for (const b of state.playerVillage.placedBuildings) {
+      for (let dx = 0; dx < b.size; dx++) {
+        for (let dy = 0; dy < b.size; dy++) {
+          keys.push(`${b.gx + dx},${b.gy + dy}`);
+        }
+      }
+    }
+    keys.sort();
+    return keys.join('|');
+  }, [state.playerVillage.placedBuildings]);
 
+  useEffect(() => {
+    const occupied = new Set<string>(occupiedTilesKey ? occupiedTilesKey.split('|') : []);
+    if (!terrainCanvasRef.current) {
+      const off = document.createElement('canvas');
+      off.width = VILLAGE_VW * TERRAIN_CACHE_SCALE;
+      off.height = VILLAGE_VH * TERRAIN_CACHE_SCALE;
+      terrainCanvasRef.current = off;
+    }
+    renderStaticVillageTerrain(terrainCanvasRef.current, occupied);
+  }, [occupiedTilesKey]);
+
+  useEffect(() => {
     const sheet = new Image();
     sheet.src = '/assets/buildings-sheet.jpg';
     sheet.onload = () => {
@@ -502,18 +760,17 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
 
       ctx.save();
       ctx.scale(dpr, dpr);
+
+      // 1. Solid dark green UI-matched backdrop outside the 14x14 diamond
+      ctx.fillStyle = VILLAGE_CANVAS_BG;
+      ctx.fillRect(0, 0, rect.width, rect.height);
+
       ctx.translate(offsetX, offsetY);
       ctx.scale(scale, scale);
 
-      // 1. Lush Painted Terrain Backdrop
-      if (bgLoadedRef.current && bgImgRef.current) {
-        ctx.drawImage(bgImgRef.current, 0, 0, VILLAGE_VW, VILLAGE_VH);
-      } else {
-        const groundGrad = ctx.createLinearGradient(0, 0, VILLAGE_VW, VILLAGE_VH);
-        groundGrad.addColorStop(0, '#1d5c40');
-        groundGrad.addColorStop(1, '#256c47');
-        ctx.fillStyle = groundGrad;
-        ctx.fillRect(0, 0, VILLAGE_VW, VILLAGE_VH);
+      // 1b. Cached Static Flat Isometric Terrain (tiles, shorelines, procedural decorations)
+      if (terrainCanvasRef.current) {
+        ctx.drawImage(terrainCanvasRef.current, 0, 0, VILLAGE_VW, VILLAGE_VH);
       }
 
       // 2. Clean Isometric Placement Grid Overlay (ONLY shown in Build or active Move mode)
@@ -638,21 +895,7 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
         }
       }
 
-      // 4. River & Bay shimmer
-      ctx.save();
-      for (let i = 0; i < 6; i++) {
-        const phase = (now / 900 + i * 0.7) % 1;
-        const wx = 840 + i * 36;
-        const wy = 515 + (i % 3) * 34;
-        ctx.strokeStyle = `rgba(224, 242, 254, ${0.42 * (1 - phase)})`;
-        ctx.lineWidth = 1.6;
-        ctx.beginPath();
-        ctx.arc(wx, wy, 6 + phase * 14, 0.2, Math.PI - 0.2);
-        ctx.stroke();
-      }
-      ctx.restore();
-
-      // 5. WIB Day/Night ambient tint
+      // 4. WIB Day/Night ambient tint
       if (isNight) {
         ctx.fillStyle = 'rgba(10, 24, 48, 0.26)';
         ctx.fillRect(0, 0, VILLAGE_VW, VILLAGE_VH);

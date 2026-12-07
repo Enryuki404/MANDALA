@@ -337,7 +337,7 @@ export const VILLAGE_TILE_INFO: Record<VillageTileType, VillageTileInfo> = {
     type: 'S',
     name: 'Pasir Pesisir',
     icon: '🏖️',
-    color: '#eab308',
+    color: '#ecd29a',
     rule: 'Dermaga (+25% Garam), Pasar, Menara, Tembok & Jalan',
   },
 };
