@@ -310,54 +310,59 @@ export const VILLAGE_TILE_INFO: Record<VillageTileType, VillageTileInfo> = {
     name: 'Padang Desa',
     icon: '🌿',
     color: '#6fb353',
-    rule: 'Semua bangunan darat (kecuali Dermaga)',
+    rule: 'Semua bangunan darat (Dermaga bila bersebelahan air)',
   },
   H: {
     type: 'H',
     name: 'Tepi Hutan',
     icon: '🌴',
     color: '#2d7a46',
-    rule: 'Penggergajian (+25% Kayu), Menara, Tembok & Jalan',
+    rule: 'Penggergajian (+25% Kayu), Menara, Tembok, Jalan (Dermaga bila tepi air)',
   },
   A: {
     type: 'A',
     name: 'Sungai & Air',
     icon: '🌊',
-    color: '#dc2626',
+    color: '#38bdf8',
     rule: 'Tidak dapat dibangun di atas air',
   },
   T: {
     type: 'T',
     name: 'Terasering Subak',
     icon: '🌾',
-    color: '#38bdf8',
+    color: '#7FB069',
     rule: 'Khusus Sawah (+25% Beras)',
   },
   S: {
     type: 'S',
-    name: 'Pasir Dermaga',
+    name: 'Pasir Pesisir',
     icon: '🏖️',
     color: '#eab308',
-    rule: 'Dermaga, Pasar, Menara, Tembok & Jalan',
+    rule: 'Dermaga (+25% Garam), Pasar, Menara, Tembok & Jalan',
   },
 };
 
 // Rows = gy (0..13, top-right to bottom-left), Cols = gx (0..13, top-left to bottom-right)
+// Synchronized with public/assets/village-bg.jpg:
+// - Top-left forest edge: H
+// - Upper-right & right river channel: A (river water) & S (riverbank/beach)
+// - Bottom-right sandy beach: S
+// - Bottom-left rice terraces: T
 const VILLAGE_TILE_ROWS: readonly string[] = [
-  'HHHHHPPPAAAAAA', // gy 0: top forest (gx 0..4), river bend (gx 8..13)
-  'HHHHPPPPPPAAAA', // gy 1
-  'HHPPPPPPPPPAAA', // gy 2
-  'HPPPPPPPPPPPAA', // gy 3
-  'PPPPPPPPPPPPPA', // gy 4
-  'PPPPPPPPPPPPPP', // gy 5
-  'PPPPPPPPPPPPPP', // gy 6
-  'TPPPPPPPPPPPPP', // gy 7
-  'TTPPPPPPPPPPPS', // gy 8
-  'TTTPPPPPPPPPSS', // gy 9
-  'TTTTPPPPPPPSSS', // gy 10
-  'TTTTPPPPPPSSSA', // gy 11
-  'TTTTPPPPPSSSAA', // gy 12
-  'TTTTPPPPSSSAAA', // gy 13
+  'HHHHSAAAASSSSA', // gy 0: top forest (0..3), river bank (4, 9..12), upper river & right bend (5..8, 13)
+  'HHHHPPPPPPPPSA', // gy 1: top forest (0..3), meadow (4..11), right riverbank (12), river (13)
+  'HHPPPPPPPPPPSA', // gy 2: top forest (0..1), meadow (2..11), right riverbank (12), river (13)
+  'HPPPPPPPPPPPSA', // gy 3: top forest (0), meadow (1..11), right riverbank (12), river (13)
+  'PPPPPPPPPPPPSS', // gy 4: meadow (0..11), right riverbank (12..13)
+  'PPPPPPPPPPPPSS', // gy 5: meadow (0..11), right riverbank (12..13)
+  'PPPPPPPPPPPPSS', // gy 6: meadow (0..11), right riverbank (12..13)
+  'TPPPPPPPPPPPSS', // gy 7: terrace (0), meadow (1..11), right riverbank/beach (12..13)
+  'TTPPPPPPPPPPSS', // gy 8: terrace (0..1), meadow (2..11), beach approach (12..13)
+  'TTTPPPPPPPPPSS', // gy 9: terrace (0..2), meadow (3..11), beach edge (12..13)
+  'TTTTPPPPPPPSSS', // gy 10: terrace (0..3), meadow (4..10), bottom-right beach (11..13)
+  'TTTTPPPPPPPSSS', // gy 11: terrace (0..3), meadow (4..10), bottom-right beach (11..13)
+  'TTTTPPPPPPPPSS', // gy 12: terrace (0..3), meadow (4..11), bottom-right beach (12..13)
+  'TTTTPPPPPPPPPP', // gy 13: terrace (0..3), meadow (4..13)
 ];
 
 export function getVillageTileType(gx: number, gy: number): VillageTileType {
@@ -365,5 +370,22 @@ export function getVillageTileType(gx: number, gy: number): VillageTileType {
   const row = VILLAGE_TILE_ROWS[gy];
   if (gx < 0 || gx >= row.length) return 'A';
   return row[gx] as VillageTileType;
+}
+
+/** True when an in-bounds village tile has at least one 4-way cardinal neighbor of type 'A' (Sungai & Air). */
+export function isVillageTileAdjacentToWater(gx: number, gy: number): boolean {
+  const dirs: readonly [number, number][] = [
+    [gx - 1, gy],
+    [gx + 1, gy],
+    [gx, gy - 1],
+    [gx, gy + 1],
+  ];
+  for (const [nx, ny] of dirs) {
+    if (ny < 0 || ny >= VILLAGE_TILE_ROWS.length) continue;
+    const row = VILLAGE_TILE_ROWS[ny];
+    if (nx < 0 || nx >= row.length) continue;
+    if (row[nx] === 'A') return true;
+  }
+  return false;
 }
 

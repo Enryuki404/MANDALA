@@ -6,9 +6,12 @@ import {
   RIVER_CROSSING_TIME_MULT,
   SHIP_CAPACITY,
   TERRAIN_DEFS,
+  VILLAGE_TILE_INFO,
+  VillageTileType,
   getNodeProductionMultipliers,
   getSeason,
   getVillageTileType,
+  isVillageTileAdjacentToWater,
   nodeEntryBlock,
   nodeMoveMultiplier,
   pctText,
@@ -209,6 +212,8 @@ export const VILLAGE_BUILDING_META: Record<
   },
 };
 
+const WATERFRONT_VILLAGE_BUILDINGS: readonly VillageBuildingId[] = ['pelabuhan'];
+
 export function getVillagePlacementIssue(
   placed: PlacedVillageBuilding[],
   type: VillageBuildingId,
@@ -229,7 +234,8 @@ export function getVillagePlacementIssue(
     }
   }
 
-  let touchesWaterOrSand = false;
+  const requiresWaterfront = WATERFRONT_VILLAGE_BUILDINGS.includes(type);
+  let satisfiesWaterfront = false;
   for (let dx = 0; dx < size; dx++) {
     for (let dy = 0; dy < size; dy++) {
       const cx = gx + dx;
@@ -241,29 +247,23 @@ export function getVillagePlacementIssue(
       if (tile === 'T' && type !== 'sawah') {
         return 'Terasering Subak hanya boleh untuk Sawah (+25% Beras).';
       }
-      if (tile === 'H' && !['jati', 'benteng', 'tembok', 'jalan'].includes(type)) {
+      if (tile === 'H' && !requiresWaterfront && !['jati', 'benteng', 'tembok', 'jalan'].includes(type)) {
         return 'Tepi Hutan hanya untuk Penggergajian, Menara, Tembok, atau Jalan.';
       }
-      if (tile === 'S' && !['pelabuhan', 'pasar', 'benteng', 'tembok', 'jalan'].includes(type)) {
+      if (tile === 'S' && !requiresWaterfront && !['pasar', 'benteng', 'tembok', 'jalan'].includes(type)) {
         return 'Pasir Pesisir hanya untuk Dermaga, Pasar, Menara, Tembok, atau Jalan.';
       }
-      if (tile === 'P' && type === 'pelabuhan') {
-        return 'Dermaga hanya boleh dibangun di Pasir Pesisir tepi air.';
-      }
-      if (tile === 'S') touchesWaterOrSand = true;
-      for (const [nx, ny] of [
-        [cx - 1, cy],
-        [cx + 1, cy],
-        [cx, cy - 1],
-        [cx, cy + 1],
-      ]) {
-        const nt = getVillageTileType(nx, ny);
-        if (nt === 'A' || nt === 'S') touchesWaterOrSand = true;
+      if (requiresWaterfront) {
+        if (tile === 'S') {
+          satisfiesWaterfront = true;
+        } else if ((tile === 'P' || tile === 'H') && isVillageTileAdjacentToWater(cx, cy)) {
+          satisfiesWaterfront = true;
+        }
       }
     }
   }
 
-  if (type === 'pelabuhan' && !touchesWaterOrSand) {
+  if (requiresWaterfront && !satisfiesWaterfront) {
     return 'Dermaga harus berada di tepi sungai/pantai.';
   }
   return null;
@@ -292,11 +292,123 @@ export function canPlaceOnVillageGrid(
   return true;
 }
 
+export interface VillageBuildingTerrainInfo {
+  tileType: VillageTileType;
+  name: string;
+  icon: string;
+  color: string;
+  bonusMult: number;
+  bonusLabel: string | null;
+}
+
+export function getVillageBuildingTerrainInfo(
+  bState: Pick<PlacedVillageBuilding, 'type' | 'gx' | 'gy' | 'size'>,
+): VillageBuildingTerrainInfo {
+  let hasT = false;
+  let hasH = false;
+  let hasS = false;
+  let touchesWater = false;
+
+  for (let dx = 0; dx < bState.size; dx++) {
+    for (let dy = 0; dy < bState.size; dy++) {
+      const cx = bState.gx + dx;
+      const cy = bState.gy + dy;
+      const t = getVillageTileType(cx, cy);
+      if (t === 'T') hasT = true;
+      if (t === 'H') hasH = true;
+      if (t === 'S') hasS = true;
+      if (isVillageTileAdjacentToWater(cx, cy)) touchesWater = true;
+    }
+  }
+
+  if (WATERFRONT_VILLAGE_BUILDINGS.includes(bState.type)) {
+    if (hasS && touchesWater) {
+      return {
+        tileType: 'S',
+        name: 'Pesisir & Sungai',
+        icon: '🏖️',
+        color: VILLAGE_TILE_INFO.S.color,
+        bonusMult: 1.25,
+        bonusLabel: 'Pesisir & Sungai (+25%)',
+      };
+    }
+    if (hasS) {
+      return {
+        tileType: 'S',
+        name: VILLAGE_TILE_INFO.S.name,
+        icon: VILLAGE_TILE_INFO.S.icon,
+        color: VILLAGE_TILE_INFO.S.color,
+        bonusMult: 1.25,
+        bonusLabel: `${VILLAGE_TILE_INFO.S.name} (+25%)`,
+      };
+    }
+    if (touchesWater) {
+      return {
+        tileType: 'A',
+        name: 'Tepi Sungai',
+        icon: VILLAGE_TILE_INFO.A.icon,
+        color: VILLAGE_TILE_INFO.A.color,
+        bonusMult: 1.25,
+        bonusLabel: 'Tepi Sungai (+25%)',
+      };
+    }
+  }
+
+  if (hasT) {
+    const info = VILLAGE_TILE_INFO.T;
+    const hasBonus = bState.type === 'sawah';
+    return {
+      tileType: 'T',
+      name: info.name,
+      icon: info.icon,
+      color: info.color,
+      bonusMult: hasBonus ? 1.25 : 1,
+      bonusLabel: hasBonus ? 'Terasering Subak (+25%)' : null,
+    };
+  }
+  if (hasH) {
+    const info = VILLAGE_TILE_INFO.H;
+    const hasBonus = bState.type === 'jati';
+    return {
+      tileType: 'H',
+      name: info.name,
+      icon: info.icon,
+      color: info.color,
+      bonusMult: hasBonus ? 1.25 : 1,
+      bonusLabel: hasBonus ? 'Tepi Hutan (+25%)' : null,
+    };
+  }
+  if (hasS) {
+    const info = VILLAGE_TILE_INFO.S;
+    return {
+      tileType: 'S',
+      name: info.name,
+      icon: info.icon,
+      color: info.color,
+      bonusMult: 1,
+      bonusLabel: null,
+    };
+  }
+  const info = VILLAGE_TILE_INFO.P;
+  return {
+    tileType: 'P',
+    name: info.name,
+    icon: info.icon,
+    color: info.color,
+    bonusMult: 1,
+    bonusLabel: null,
+  };
+}
+
 export interface VillageHarvestBreakdown {
   basePerHour: number;
   homeTerrainMult: number;
   homeTerrainName: string;
   homeTerrainIcon: string;
+  localTileType: VillageTileType;
+  localTileName: string;
+  localTileIcon: string;
+  localTileColor: string;
   tileBonusMult: number;
   tileBonusLabel: string | null;
   synergyMult: number;
@@ -318,24 +430,9 @@ export function getVillageHarvestBreakdown(
     homeTerrainMult = mults[meta.harvestResource] ?? 1;
   }
 
-  let tileBonusMult = 1;
-  let tileBonusLabel: string | null = null;
-  let hasT = false;
-  let hasH = false;
-  for (let dx = 0; dx < bState.size; dx++) {
-    for (let dy = 0; dy < bState.size; dy++) {
-      const t = getVillageTileType(bState.gx + dx, bState.gy + dy);
-      if (t === 'T') hasT = true;
-      if (t === 'H') hasH = true;
-    }
-  }
-  if (bState.type === 'sawah' && hasT) {
-    tileBonusMult = 1.25;
-    tileBonusLabel = 'Terasering Subak (+25%)';
-  } else if (bState.type === 'jati' && hasH) {
-    tileBonusMult = 1.25;
-    tileBonusLabel = 'Tepi Hutan (+25%)';
-  }
+  const localTerrain = getVillageBuildingTerrainInfo(bState);
+  const tileBonusMult = localTerrain.bonusMult;
+  const tileBonusLabel = localTerrain.bonusLabel;
 
   const synergyMult = 1 + state.playerVillage.adjacencyBonusPct / 100;
   const perHour = Math.round(basePerHour * homeTerrainMult * tileBonusMult * synergyMult * 10) / 10;
@@ -345,6 +442,10 @@ export function getVillageHarvestBreakdown(
     homeTerrainMult,
     homeTerrainName: homeDef.name,
     homeTerrainIcon: homeDef.icon,
+    localTileType: localTerrain.tileType,
+    localTileName: localTerrain.name,
+    localTileIcon: localTerrain.icon,
+    localTileColor: localTerrain.color,
     tileBonusMult,
     tileBonusLabel,
     synergyMult,

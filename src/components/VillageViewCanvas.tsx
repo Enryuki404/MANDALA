@@ -21,6 +21,7 @@ import {
   VILLAGE_BUILDING_META,
   VILLAGE_GRID_COLS,
   VILLAGE_GRID_ROWS,
+  getVillageBuildingTerrainInfo,
   getVillageHarvestBreakdown,
   getVillagePlacementIssue,
   totalTroops,
@@ -31,7 +32,6 @@ import {
   RESOURCE_LABEL,
   TERRAIN_DEFS,
   getNodeProductionModLines,
-  getVillageTileType,
   pctText,
 } from '../game/terrain';
 import {
@@ -516,53 +516,59 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
         ctx.fillRect(0, 0, VILLAGE_VW, VILLAGE_VH);
       }
 
-      // 2. CoC Isometric Diamond Grid Overlay (vivid in build/move mode, subtle border in select mode)
-      ctx.save();
-      const showFullGrid = ui.toolMode === 'build' || (ui.toolMode === 'move' && ui.movingUid !== null);
-      traceIsoDiamond(ctx, 0, 0, VILLAGE_GRID_COLS);
-      ctx.fillStyle = showFullGrid ? 'rgba(12, 45, 39, 0.22)' : 'rgba(12, 45, 39, 0.06)';
-      ctx.fill();
-      ctx.strokeStyle = showFullGrid ? 'rgba(242, 207, 126, 0.6)' : 'rgba(242, 207, 126, 0.25)';
-      ctx.lineWidth = 2;
-      ctx.stroke();
+      // 2. Clean Isometric Placement Grid Overlay (ONLY shown in Build or active Move mode)
+      const movingObjForGrid =
+        ui.toolMode === 'move' && ui.movingUid
+          ? s.playerVillage.placedBuildings.find((x) => x.uid === ui.movingUid)
+          : undefined;
+      const showPlacementGrid = ui.toolMode === 'build' || Boolean(movingObjForGrid);
 
-      if (showFullGrid) {
-        // Color-code local terrain tiles (Air = red hatched, Terasering = cyan, Hutan = dark green, Pasir = sand)
-        for (let gy = 0; gy < VILLAGE_GRID_ROWS; gy++) {
-          for (let gx = 0; gx < VILLAGE_GRID_COLS; gx++) {
-            const tile = getVillageTileType(gx, gy);
-            if (tile === 'P') continue;
-            traceIsoDiamond(ctx, gx, gy, 1);
-            if (tile === 'A') {
-              ctx.fillStyle = 'rgba(220, 38, 38, 0.34)';
-              ctx.fill();
-              // Red cross-hatch inside forbidden water tile
-              const top = gridToScreen(gx, gy);
-              const bottom = gridToScreen(gx + 1, gy + 1);
-              const left = gridToScreen(gx, gy + 1);
-              const right = gridToScreen(gx + 1, gy);
-              ctx.strokeStyle = 'rgba(248, 113, 113, 0.72)';
-              ctx.lineWidth = 1;
-              ctx.beginPath();
-              ctx.moveTo(top.sx, top.sy);
-              ctx.lineTo(bottom.sx, bottom.sy);
-              ctx.moveTo(left.sx, left.sy);
-              ctx.lineTo(right.sx, right.sy);
-              ctx.stroke();
-            } else if (tile === 'T') {
-              ctx.fillStyle = 'rgba(56, 189, 248, 0.24)';
-              ctx.fill();
-            } else if (tile === 'H') {
-              ctx.fillStyle = 'rgba(22, 101, 52, 0.34)';
-              ctx.fill();
-            } else if (tile === 'S') {
-              ctx.fillStyle = 'rgba(234, 179, 8, 0.26)';
-              ctx.fill();
+      if (showPlacementGrid) {
+        ctx.save();
+        const activeType: VillageBuildingId =
+          ui.toolMode === 'build' ? ui.buildType : movingObjForGrid!.type;
+        const activeSize: 1 | 2 =
+          ui.toolMode === 'build'
+            ? VILLAGE_BUILDING_META[ui.buildType].size
+            : movingObjForGrid!.size;
+        const ignoreUid = ui.toolMode === 'move' ? ui.movingUid ?? undefined : undefined;
+
+        const validTiles: boolean[][] = Array.from({ length: VILLAGE_GRID_ROWS }, () =>
+          Array(VILLAGE_GRID_COLS).fill(false),
+        );
+        for (let py = 0; py <= VILLAGE_GRID_ROWS - activeSize; py++) {
+          for (let px = 0; px <= VILLAGE_GRID_COLS - activeSize; px++) {
+            const issue = getVillagePlacementIssue(
+              s.playerVillage.placedBuildings,
+              activeType,
+              px,
+              py,
+              activeSize,
+              ignoreUid,
+            );
+            if (issue === null) {
+              for (let dy = 0; dy < activeSize; dy++) {
+                for (let dx = 0; dx < activeSize; dx++) {
+                  validTiles[py + dy][px + dx] = true;
+                }
+              }
             }
           }
         }
 
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.17)';
+        // Valid tiles = soft semi-transparent green, invalid tiles = semi-transparent red
+        for (let gy = 0; gy < VILLAGE_GRID_ROWS; gy++) {
+          for (let gx = 0; gx < VILLAGE_GRID_COLS; gx++) {
+            traceIsoDiamond(ctx, gx, gy, 1);
+            ctx.fillStyle = validTiles[gy][gx]
+              ? 'rgba(74, 222, 128, 0.24)'
+              : 'rgba(239, 68, 68, 0.28)';
+            ctx.fill();
+          }
+        }
+
+        // Grid lines & outer diamond border
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)';
         ctx.lineWidth = 0.8;
         for (let i = 0; i <= VILLAGE_GRID_COLS; i++) {
           const a = gridToScreen(i, 0);
@@ -579,8 +585,13 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
           ctx.lineTo(d.sx, d.sy);
           ctx.stroke();
         }
+
+        traceIsoDiamond(ctx, 0, 0, VILLAGE_GRID_COLS);
+        ctx.strokeStyle = 'rgba(242, 207, 126, 0.5)';
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+        ctx.restore();
       }
-      ctx.restore();
 
       // 3. Placement / Move Ghost Footprint Preview (terrain-aware)
       if (ui.hoverTile && (ui.toolMode === 'build' || (ui.toolMode === 'move' && ui.movingUid))) {
@@ -1477,25 +1488,28 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
                     </div>
                     <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                       <span style={{ color: 'var(--parchment-muted)' }}>
-                        Terrain Lokasi ({bd.homeTerrainIcon} {bd.homeTerrainName})
+                        Terrain Lokasi ({bd.localTileIcon} {bd.localTileName})
                       </span>
                       <strong
                         style={{
-                          color:
-                            bd.homeTerrainMult > 1
-                              ? '#86efac'
-                              : bd.homeTerrainMult < 1
-                                ? '#fca5a5'
-                                : '#e2e8f0',
+                          color: bd.tileBonusMult > 1 ? '#86efac' : '#e2e8f0',
                         }}
                       >
-                        {bd.homeTerrainMult === 1 ? '0%' : pctText(bd.homeTerrainMult)}
+                        {bd.tileBonusMult === 1 ? '0%' : pctText(bd.tileBonusMult)}
                       </strong>
                     </div>
-                    {bd.tileBonusLabel && (
+                    {bd.homeTerrainMult !== 1 && (
                       <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                        <span style={{ color: 'var(--parchment-muted)' }}>Bonus Petak Desa</span>
-                        <strong style={{ color: '#86efac' }}>{bd.tileBonusLabel}</strong>
+                        <span style={{ color: 'var(--parchment-muted)' }}>
+                          Wilayah Desa ({bd.homeTerrainIcon} {bd.homeTerrainName})
+                        </span>
+                        <strong
+                          style={{
+                            color: bd.homeTerrainMult > 1 ? '#86efac' : '#fca5a5',
+                          }}
+                        >
+                          {pctText(bd.homeTerrainMult)}
+                        </strong>
                       </div>
                     )}
                     {state.playerVillage.adjacencyBonusPct > 0 && (
@@ -1505,6 +1519,31 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
                       </div>
                     )}
                   </div>
+                </div>
+              );
+            })()}
+
+            {/* Actual local tile terrain badge for non-harvest buildings */}
+            {!selectedMeta.harvestResource && (() => {
+              const localTerrain = getVillageBuildingTerrainInfo(selectedBuilding);
+              return (
+                <div
+                  style={{
+                    background: 'rgba(0,0,0,0.22)',
+                    padding: '7px 10px',
+                    borderRadius: 9,
+                    fontSize: 11,
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                  }}
+                >
+                  <span style={{ color: 'var(--parchment-muted)' }}>
+                    Terrain Lokasi ({localTerrain.icon} {localTerrain.name})
+                  </span>
+                  <strong style={{ color: localTerrain.bonusMult > 1 ? '#86efac' : '#e2e8f0' }}>
+                    {localTerrain.bonusMult === 1 ? '0%' : pctText(localTerrain.bonusMult)}
+                  </strong>
                 </div>
               );
             })()}
