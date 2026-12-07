@@ -2,8 +2,10 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowUpCircle,
   Award,
+  Coins,
   Crown,
   HandHeart,
+  LocateFixed,
   PackageCheck,
   Shield,
   Sparkles,
@@ -12,7 +14,7 @@ import {
 } from 'lucide-react';
 import { UNIT_COSTS, VILLAGE_BUILDING_META, totalTroops } from '../game/engine';
 import { FACTIONS_BY_ID } from '../game/factions';
-import { GameState, UnitType, VillageBuildingId } from '../game/types';
+import { GameState, MarketTradeType, UnitType, VillageBuildingId } from '../game/types';
 
 interface VillageViewCanvasProps {
   state: GameState;
@@ -20,6 +22,7 @@ interface VillageViewCanvasProps {
   onHarvestBuilding: (buildingId: VillageBuildingId) => void;
   onHarvestAll: () => void;
   onDonateSupply: () => void;
+  onTradeMarket: (tradeType: MarketTradeType) => void;
   onRecruitHome: (unit: UnitType, amount: number) => void;
   onOpenMusyawarah: () => void;
 }
@@ -53,6 +56,144 @@ const UNIT_BUTTONS: { key: UnitType; label: string; batch: number }[] = [
   { key: 'meriam', label: 'Meriam (+3)', batch: 3 },
   { key: 'armada', label: 'Kapal Jung (+5)', batch: 5 },
 ];
+
+const SPRITE_CELLS: Record<
+  VillageBuildingId,
+  { sx: number; sy: number; sw: number; sh: number; baseDrawSize: number; yOffset: number }
+> = {
+  pendopo: { sx: 0.01, sy: 0.01, sw: 0.335, sh: 0.315, baseDrawSize: 132, yOffset: -8 },
+  sawah: { sx: 0.355, sy: 0.01, sw: 0.315, sh: 0.315, baseDrawSize: 118, yOffset: -4 },
+  lumbung: { sx: 0.68, sy: 0.01, sw: 0.315, sh: 0.315, baseDrawSize: 112, yOffset: -6 },
+  jati: { sx: 0.01, sy: 0.33, sw: 0.335, sh: 0.315, baseDrawSize: 112, yOffset: -4 },
+  pandai_besi: { sx: 0.355, sy: 0.325, sw: 0.315, sh: 0.32, baseDrawSize: 118, yOffset: -8 },
+  pasar: { sx: 0.68, sy: 0.33, sw: 0.315, sh: 0.315, baseDrawSize: 114, yOffset: -4 },
+  pelabuhan: { sx: 0.01, sy: 0.65, sw: 0.335, sh: 0.34, baseDrawSize: 132, yOffset: -6 },
+  barak: { sx: 0.355, sy: 0.65, sw: 0.315, sh: 0.34, baseDrawSize: 118, yOffset: -4 },
+  benteng: { sx: 0.68, sy: 0.65, sw: 0.315, sh: 0.34, baseDrawSize: 118, yOffset: -12 },
+};
+
+function sliceAndChromaKeyBuildings(
+  sheet: HTMLImageElement,
+): Partial<Record<VillageBuildingId, HTMLCanvasElement>> {
+  const result: Partial<Record<VillageBuildingId, HTMLCanvasElement>> = {};
+  const W = sheet.naturalWidth || sheet.width;
+  const H = sheet.naturalHeight || sheet.height;
+  if (!W || !H) return result;
+
+  for (const id of Object.keys(SPRITE_CELLS) as VillageBuildingId[]) {
+    const cell = SPRITE_CELLS[id];
+    const sx = Math.floor(cell.sx * W);
+    const sy = Math.floor(cell.sy * H);
+    const sw = Math.max(10, Math.floor(cell.sw * W));
+    const sh = Math.max(10, Math.floor(cell.sh * H));
+
+    const off = document.createElement('canvas');
+    off.width = sw;
+    off.height = sh;
+    const octx = off.getContext('2d');
+    if (!octx) continue;
+
+    octx.drawImage(sheet, sx, sy, sw, sh, 0, 0, sw, sh);
+    const imgData = octx.getImageData(0, 0, sw, sh);
+    const d = imgData.data;
+
+    // Flood-fill outer neutral white/near-white background without touching interior white sails/sacks
+    const visited = new Uint8Array(sw * sh);
+    const isBgPixel = (idx: number) => {
+      const p = idx * 4;
+      const r = d[p];
+      const g = d[p + 1];
+      const b = d[p + 2];
+      const maxC = Math.max(r, g, b);
+      const minC = Math.min(r, g, b);
+      return minC >= 216 && maxC - minC <= 26;
+    };
+
+    const queue = new Int32Array(sw * sh);
+    let qHead = 0;
+    let qTail = 0;
+
+    const pushSeed = (x: number, y: number) => {
+      const idx = y * sw + x;
+      if (!visited[idx] && isBgPixel(idx)) {
+        visited[idx] = 1;
+        queue[qTail++] = idx;
+      }
+    };
+
+    for (let x = 0; x < sw; x++) {
+      pushSeed(x, 0);
+      pushSeed(x, sh - 1);
+    }
+    for (let y = 0; y < sh; y++) {
+      pushSeed(0, y);
+      pushSeed(sw - 1, y);
+    }
+
+    while (qHead < qTail) {
+      const idx = queue[qHead++];
+      d[idx * 4 + 3] = 0;
+      const x = idx % sw;
+      const y = (idx - x) / sw;
+
+      if (x > 0) pushSeed(x - 1, y);
+      if (x < sw - 1) pushSeed(x + 1, y);
+      if (y > 0) pushSeed(x, y - 1);
+      if (y < sh - 1) pushSeed(x, y + 1);
+    }
+
+    // Soften 1px fringe bordering transparent background & compute tight bounds
+    let minX = sw;
+    let minY = sh;
+    let maxX = 0;
+    let maxY = 0;
+
+    for (let y = 1; y < sh - 1; y++) {
+      for (let x = 1; x < sw - 1; x++) {
+        const idx = y * sw + x;
+        const p = idx * 4;
+        if (d[p + 3] === 0) continue;
+
+        const r = d[p];
+        const g = d[p + 1];
+        const b = d[p + 2];
+        const avg = (r + g + b) / 3;
+        const adjacentTransparent =
+          d[((y - 1) * sw + x) * 4 + 3] === 0 ||
+          d[((y + 1) * sw + x) * 4 + 3] === 0 ||
+          d[(y * sw + x - 1) * 4 + 3] === 0 ||
+          d[(y * sw + x + 1) * 4 + 3] === 0;
+
+        if (adjacentTransparent && avg > 195) {
+          d[p + 3] = Math.round(d[p + 3] * 0.45);
+        }
+
+        if (d[p + 3] > 20) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+
+    octx.putImageData(imgData, 0, 0);
+
+    if (maxX > minX && maxY > minY) {
+      const tw = maxX - minX + 1;
+      const th = maxY - minY + 1;
+      const trimmed = document.createElement('canvas');
+      trimmed.width = tw;
+      trimmed.height = th;
+      trimmed.getContext('2d')?.drawImage(off, minX, minY, tw, th, 0, 0, tw, th);
+      result[id] = trimmed;
+    } else {
+      result[id] = off;
+    }
+  }
+
+  return result;
+}
 
 function drawJogloRoof(
   ctx: CanvasRenderingContext2D,
@@ -405,6 +546,7 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
   onHarvestBuilding,
   onHarvestAll,
   onDonateSupply,
+  onTradeMarket,
   onRecruitHome,
   onOpenMusyawarah,
 }) => {
@@ -412,9 +554,54 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const bgImgRef = useRef<HTMLImageElement | null>(null);
   const bgLoadedRef = useRef<boolean>(false);
+  const buildingSpritesRef = useRef<Partial<Record<VillageBuildingId, HTMLCanvasElement>>>({});
 
   const [selectedBuildingId, setSelectedBuildingId] = useState<VillageBuildingId | null>('pendopo');
   const [hoveredId, setHoveredId] = useState<VillageBuildingId | null>(null);
+  const [userZoom, setUserZoom] = useState(1);
+  const [panOffset, setPanOffset] = useState({ x: 0, y: 0 });
+
+  const zoomRef = useRef(userZoom);
+  zoomRef.current = userZoom;
+  const panRef = useRef(panOffset);
+  panRef.current = panOffset;
+
+  const dragRef = useRef<{
+    active: boolean;
+    moved: boolean;
+    startX: number;
+    startY: number;
+    panX: number;
+    panY: number;
+  }>({ active: false, moved: false, startX: 0, startY: 0, panX: 0, panY: 0 });
+
+  const floatPopupsRef = useRef<
+    { x: number; y: number; text: string; color: string; born: number }[]
+  >([]);
+  const sparklesRef = useRef<
+    { x: number; y: number; vx: number; vy: number; born: number; size: number }[]
+  >([]);
+
+  const spawnFeedbackAt = (plotId: VillageBuildingId, text: string, color = '#fef08a', withSparkles = false) => {
+    const plot = PLOTS.find((p) => p.id === plotId);
+    if (!plot) return;
+    const now = performance.now();
+    floatPopupsRef.current.push({ x: plot.x, y: plot.y - 32, text, color, born: now });
+    if (withSparkles) {
+      for (let i = 0; i < 16; i++) {
+        const ang = (Math.PI * 2 * i) / 16 + Math.random() * 0.3;
+        const spd = 0.5 + Math.random() * 1.4;
+        sparklesRef.current.push({
+          x: plot.x,
+          y: plot.y,
+          vx: Math.cos(ang) * spd,
+          vy: Math.sin(ang) * spd - 0.6,
+          born: now,
+          size: 2.5 + Math.random() * 2.5,
+        });
+      }
+    }
+  };
 
   const stateRef = useRef(state);
   stateRef.current = state;
@@ -425,13 +612,19 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
 
   const transformRef = useRef({ scale: 1, offsetX: 0, offsetY: 0 });
 
-  // Preload painterly Nusantara terrain image
+  // Preload painterly Nusantara terrain & 2.5D building sprites
   useEffect(() => {
-    const img = new Image();
-    img.src = '/assets/village-bg.jpg';
-    img.onload = () => {
-      bgImgRef.current = img;
+    const bg = new Image();
+    bg.src = '/assets/village-bg.jpg';
+    bg.onload = () => {
+      bgImgRef.current = bg;
       bgLoadedRef.current = true;
+    };
+
+    const sheet = new Image();
+    sheet.src = '/assets/buildings-sheet.jpg';
+    sheet.onload = () => {
+      buildingSpritesRef.current = sliceAndChromaKeyBuildings(sheet);
     };
   }, []);
 
@@ -473,10 +666,15 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
 
-      // Full-bleed cover scaling keeps central village 100% framed without borders
-      const scale = Math.max(rect.width / VILLAGE_VW, rect.height / VILLAGE_VH);
-      const offsetX = (rect.width - VILLAGE_VW * scale) / 2;
-      const offsetY = (rect.height - VILLAGE_VH * scale) / 2;
+      // Full-bleed cover scaling + user zoom & clamped pan
+      const baseScale = Math.max(rect.width / VILLAGE_VW, rect.height / VILLAGE_VH);
+      const scale = baseScale * zoomRef.current;
+      const maxPanX = Math.max(0, (VILLAGE_VW * scale - rect.width) / 2);
+      const maxPanY = Math.max(0, (VILLAGE_VH * scale - rect.height) / 2);
+      const clampedPanX = Math.max(-maxPanX, Math.min(maxPanX, panRef.current.x));
+      const clampedPanY = Math.max(-maxPanY, Math.min(maxPanY, panRef.current.y));
+      const offsetX = (rect.width - VILLAGE_VW * scale) / 2 + clampedPanX;
+      const offsetY = (rect.height - VILLAGE_VH * scale) / 2 + clampedPanY;
       transformRef.current = { scale, offsetX, offsetY };
 
       const s = stateRef.current;
@@ -569,7 +767,55 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
           ctx.fill();
         }
 
-        drawNusantaraBuilding(ctx, plot.id, plot.x, plot.y, lvl, def.color, now, isNight);
+        const sprite = buildingSpritesRef.current[plot.id];
+        if (lvl > 0 && sprite) {
+          // Ground contact shadow + optional night lantern halo + crisp painted 2.5D sprite
+          ctx.fillStyle = 'rgba(8, 20, 14, 0.36)';
+          ctx.beginPath();
+          ctx.ellipse(plot.x + 3, plot.y + 20, 44 + lvl * 3, 17 + lvl * 1.4, 0, 0, Math.PI * 2);
+          ctx.fill();
+
+          if (isNight) {
+            const glow = ctx.createRadialGradient(plot.x, plot.y, 4, plot.x, plot.y, 64);
+            glow.addColorStop(0, 'rgba(251, 191, 36, 0.34)');
+            glow.addColorStop(1, 'rgba(251, 191, 36, 0)');
+            ctx.fillStyle = glow;
+            ctx.beginPath();
+            ctx.arc(plot.x, plot.y, 64, 0, Math.PI * 2);
+            ctx.fill();
+          }
+
+          const cellCfg = SPRITE_CELLS[plot.id];
+          const levelScale = 0.84 + (lvl - 1) * 0.07;
+          const targetBox = cellCfg.baseDrawSize * levelScale;
+          const aspect = sprite.width / Math.max(1, sprite.height);
+          const drawW = aspect >= 1 ? targetBox : targetBox * aspect;
+          const drawH = aspect >= 1 ? targetBox / aspect : targetBox;
+
+          ctx.drawImage(
+            sprite,
+            plot.x - drawW / 2,
+            plot.y + cellCfg.yOffset - drawH / 2,
+            drawW,
+            drawH,
+          );
+
+          // Royal faction flag waving atop Pendopo & Barak
+          if (plot.id === 'pendopo' || plot.id === 'barak') {
+            const wave = Math.sin(now / 220) * 2.5;
+            const fx = plot.x + 2;
+            const fy = plot.y + cellCfg.yOffset - drawH * 0.45;
+            ctx.fillStyle = def.color;
+            ctx.beginPath();
+            ctx.moveTo(fx, fy);
+            ctx.lineTo(fx + 16, fy + 4 + wave);
+            ctx.lineTo(fx, fy + 9);
+            ctx.closePath();
+            ctx.fill();
+          }
+        } else {
+          drawNusantaraBuilding(ctx, plot.id, plot.x, plot.y, lvl, def.color, now, isNight);
+        }
 
         // Clean Rounded Label Pill below plot
         const label = `${meta.name.split(' ')[0]} Lv.${lvl}`;
@@ -611,6 +857,54 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
           ctx.fillText(`${meta.icon} +${amt}`, bx, by - 1);
         }
 
+        // Garrison count badge on Barak Laskar
+        if (plot.id === 'barak' && lvl > 0) {
+          const home = s.nodes[s.playerVillage.homeNodeId];
+          if (home) {
+            const troopsCount = totalTroops(home.garrison);
+            ctx.fillStyle = 'rgba(153, 27, 27, 0.92)';
+            ctx.beginPath();
+            ctx.roundRect(plot.x - 28, plot.y - 44, 56, 17, 99);
+            ctx.fill();
+            ctx.strokeStyle = '#fde68a';
+            ctx.lineWidth = 1;
+            ctx.stroke();
+            ctx.fillStyle = '#fff';
+            ctx.font = '700 10px "Plus Jakarta Sans", sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(`⚔ ${troopsCount}`, plot.x, plot.y - 35.5);
+          }
+        }
+
+        ctx.restore();
+      }
+
+      // 5b. Golden Sparkle Particles & Floating Feedback Text
+      sparklesRef.current = sparklesRef.current.filter((sp) => now - sp.born < 900);
+      for (const sp of sparklesRef.current) {
+        const age = (now - sp.born) / 900;
+        sp.x += sp.vx;
+        sp.y += sp.vy;
+        ctx.fillStyle = `rgba(253, 224, 71, ${1 - age})`;
+        ctx.beginPath();
+        ctx.arc(sp.x, sp.y, sp.size * (1 - age * 0.5), 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      floatPopupsRef.current = floatPopupsRef.current.filter((fp) => now - fp.born < 1300);
+      for (const fp of floatPopupsRef.current) {
+        const age = (now - fp.born) / 1300;
+        const py = fp.y - age * 36;
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, 1 - age);
+        ctx.font = '800 14px "Plus Jakarta Sans", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.strokeStyle = 'rgba(0, 0, 0, 0.85)';
+        ctx.lineWidth = 3;
+        ctx.strokeText(fp.text, fp.x, py);
+        ctx.fillStyle = fp.color;
+        ctx.fillText(fp.text, fp.x, py);
         ctx.restore();
       }
 
@@ -655,19 +949,52 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
     return null;
   };
 
-  const handleCanvasClick = (e: React.MouseEvent) => {
-    const hit = hitTestPlot(e.clientX, e.clientY);
-    if (!hit) return;
-    const bState = state.playerVillage.buildings[hit.id];
-    if (bState && bState.pendingHarvest >= 1) {
-      onHarvestBuilding(hit.id);
-    }
-    setSelectedBuildingId(hit.id);
+  const handleMouseDown = (e: React.MouseEvent) => {
+    dragRef.current = {
+      active: true,
+      moved: false,
+      startX: e.clientX,
+      startY: e.clientY,
+      panX: panOffset.x,
+      panY: panOffset.y,
+    };
   };
 
   const handleMouseMove = (e: React.MouseEvent) => {
     const hit = hitTestPlot(e.clientX, e.clientY);
     setHoveredId(hit ? hit.id : null);
+
+    if (!dragRef.current.active) return;
+    const dx = e.clientX - dragRef.current.startX;
+    const dy = e.clientY - dragRef.current.startY;
+    if (Math.hypot(dx, dy) > 5) dragRef.current.moved = true;
+    setPanOffset({ x: dragRef.current.panX + dx, y: dragRef.current.panY + dy });
+  };
+
+  const handleMouseUp = (e: React.MouseEvent) => {
+    const wasMoved = dragRef.current.moved;
+    dragRef.current.active = false;
+    if (wasMoved) return;
+
+    const hit = hitTestPlot(e.clientX, e.clientY);
+    if (!hit) return;
+    const bState = state.playerVillage.buildings[hit.id];
+    const meta = VILLAGE_BUILDING_META[hit.id];
+    if (bState && bState.pendingHarvest >= 1 && meta.harvestResource) {
+      spawnFeedbackAt(hit.id, `+${Math.floor(bState.pendingHarvest)} ${meta.icon}`, '#fde047', true);
+      onHarvestBuilding(hit.id);
+    }
+    setSelectedBuildingId(hit.id);
+  };
+
+  const handleWheel = (e: React.WheelEvent) => {
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.1 : 0.9;
+    setUserZoom((z) => {
+      const next = Math.max(1, Math.min(1.75, Math.round(z * factor * 100) / 100));
+      if (next === 1) setPanOffset({ x: 0, y: 0 });
+      return next;
+    });
   };
 
   const totalPendingHarvest = Math.floor(
@@ -698,16 +1025,45 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
     >
       <canvas
         ref={canvasRef}
-        onClick={handleCanvasClick}
+        onMouseDown={handleMouseDown}
         onMouseMove={handleMouseMove}
-        onMouseLeave={() => setHoveredId(null)}
+        onMouseUp={handleMouseUp}
+        onWheel={handleWheel}
+        onMouseLeave={() => {
+          dragRef.current.active = false;
+          setHoveredId(null);
+        }}
         style={{
           width: '100%',
           height: '100%',
           display: 'block',
-          cursor: hoveredId ? 'pointer' : 'default',
+          cursor: hoveredId ? 'pointer' : userZoom > 1 ? 'grab' : 'default',
         }}
       />
+
+      {userZoom > 1 && (
+        <button
+          onClick={() => {
+            setUserZoom(1);
+            setPanOffset({ x: 0, y: 0 });
+          }}
+          className="btn-ghost"
+          style={{
+            position: 'absolute',
+            bottom: 16,
+            right: selectedBuildingId ? 364 : 16,
+            padding: '6px 10px',
+            borderRadius: 8,
+            fontSize: 11,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 5,
+            zIndex: 20,
+          }}
+        >
+          <LocateFixed size={14} /> Reset Kamera ({Math.round(userZoom * 100)}%)
+        </button>
+      )}
 
       {/* Village Header Pill (Top-Left) */}
       <div
@@ -739,8 +1095,17 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
       {/* Harvest All Button (Bottom-Center) */}
       {totalPendingHarvest >= 5 && (
         <button
-          onClick={onHarvestAll}
-          className="btn-gold"
+          onClick={() => {
+            for (const p of PLOTS) {
+              const bs = state.playerVillage.buildings[p.id];
+              const m = VILLAGE_BUILDING_META[p.id];
+              if (bs.pendingHarvest >= 1 && m.harvestResource) {
+                spawnFeedbackAt(p.id, `+${Math.floor(bs.pendingHarvest)} ${m.icon}`, '#fde047', true);
+              }
+            }
+            onHarvestAll();
+          }}
+          className="btn-gold pulse-gold"
           style={{
             position: 'absolute',
             bottom: 18,
@@ -785,7 +1150,7 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
       {/* Selected Building Inspector Drawer */}
       {selectedBuildingId && selectedMeta && selectedState && (
         <aside
-          className="panel-surface"
+          className="panel-surface drawer-panel"
           style={{
             position: 'absolute',
             top: 12,
@@ -889,7 +1254,10 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
                       .join(', ')}
                   </div>
                   <button
-                    onClick={() => onUpgradeBuilding(selectedBuildingId)}
+                    onClick={() => {
+                      spawnFeedbackAt(selectedBuildingId, `⬆ ${selectedMeta.name} Lv.${selectedState.level + 1}`, '#86efac', true);
+                      onUpgradeBuilding(selectedBuildingId);
+                    }}
                     className="btn-gold"
                     style={{
                       width: '100%',
@@ -927,7 +1295,10 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
                     Naikkan kontribusi untuk promosi jabatan: 200 (Kepala Desa) → 350 (Syahbandar) → 500 (Adipati).
                   </div>
                   <button
-                    onClick={onDonateSupply}
+                    onClick={() => {
+                      spawnFeedbackAt('pendopo', '+65 Poin Kontribusi!', '#86efac', true);
+                      onDonateSupply();
+                    }}
                     className="btn-gold"
                     style={{ width: '100%', padding: '8px 10px', borderRadius: 8, fontSize: 12 }}
                   >
@@ -978,6 +1349,47 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
                     style={{ width: '100%', marginTop: 10, padding: '7px 10px', borderRadius: 8, fontSize: 11, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 5 }}
                   >
                     <Award size={13} /> Ikut Voting di Balai Musyawarah Fraksi
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Special Panel for Pasar Desa: Direct Resource Market Trading */}
+            {selectedBuildingId === 'pasar' && selectedState.level >= 1 && (
+              <div style={{ background: 'rgba(212, 168, 83, 0.1)', border: '1px solid var(--border-gold)', borderRadius: 10, padding: 12 }}>
+                <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--gold-bright)', marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <Coins size={14} /> Perdagangan Pasar Nusantara (Lv.{selectedState.level})
+                </div>
+                <div style={{ display: 'grid', gap: 6 }}>
+                  <button
+                    onClick={() => {
+                      spawnFeedbackAt('pasar', `+${75 + (selectedState.level - 1) * 10} 🪙`, '#fde047', true);
+                      onTradeMarket('sell_rempah');
+                    }}
+                    className="btn-gold"
+                    style={{ padding: '7px 10px', borderRadius: 7, fontSize: 11, textAlign: 'left' }}
+                  >
+                    🌿 Jual 30 Rempah → +{75 + (selectedState.level - 1) * 10} Emas
+                  </button>
+                  <button
+                    onClick={() => {
+                      spawnFeedbackAt('pasar', `+${120 + (selectedState.level - 1) * 15} 🌾`, '#86efac', false);
+                      onTradeMarket('buy_beras');
+                    }}
+                    className="btn-ghost"
+                    style={{ padding: '7px 10px', borderRadius: 7, fontSize: 11, textAlign: 'left' }}
+                  >
+                    🪙 Tukar 50 Emas → +{120 + (selectedState.level - 1) * 15} Beras
+                  </button>
+                  <button
+                    onClick={() => {
+                      spawnFeedbackAt('pasar', `+${100 + (selectedState.level - 1) * 15} 🪵`, '#fcd34d', false);
+                      onTradeMarket('buy_kayu');
+                    }}
+                    className="btn-ghost"
+                    style={{ padding: '7px 10px', borderRadius: 7, fontSize: 11, textAlign: 'left' }}
+                  >
+                    🪙 Tukar 50 Emas → +{100 + (selectedState.level - 1) * 15} Kayu Jati
                   </button>
                 </div>
               </div>

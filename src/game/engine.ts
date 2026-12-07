@@ -13,12 +13,14 @@ import {
   GameState,
   MapEdge,
   MapNode,
+  MarketTradeType,
   MovingForce,
   PlayerRoleInFaction,
   PlayerVillage,
   PrasastiEntry,
   Proposal,
   ProposalType,
+  QuestItem,
   ResourcePool,
   ResourceType,
   UnitType,
@@ -378,6 +380,79 @@ export function createInitialState(playerFactionId: string): GameState {
     totalDonatedBeras: 0,
   };
 
+  const initialQuests: QuestItem[] = [
+    {
+      id: 'q_harvest',
+      title: 'Panen Perdana Nusantara',
+      description: 'Klik gelembung panen di Sawah atau tekan Panen Semua di Desaku.',
+      targetView: 'village',
+      completed: false,
+      claimed: false,
+      reward: { beras: 80, emas: 40 },
+      rewardContribution: 20,
+    },
+    {
+      id: 'q_build_craft',
+      title: 'Bangun Ekonomi Desa',
+      description: 'Dirikan Pandai Besi atau Pasar Desa (Lv.1) di Desaku.',
+      targetView: 'village',
+      completed: false,
+      claimed: false,
+      reward: { kayu: 90, besi: 45, emas: 50 },
+      rewardContribution: 30,
+    },
+    {
+      id: 'q_pendopo2',
+      title: 'Naik Tingkat Menjadi Desa',
+      description: 'Upgrade Pendopo Agung ke Lv.2 untuk membuka kemakmuran desa.',
+      targetView: 'village',
+      completed: false,
+      claimed: false,
+      reward: { beras: 120, emas: 80 },
+      rewardContribution: 40,
+    },
+    {
+      id: 'q_donate',
+      title: 'Bakti Logistik Fraksi',
+      description: 'Kirim sumbangan supply ke fraksimu lewat panel Pendopo Agung.',
+      targetView: 'village',
+      completed: false,
+      claimed: false,
+      reward: { rempah: 40, emas: 90 },
+      rewardContribution: 45,
+    },
+    {
+      id: 'q_recruit',
+      title: 'Latih Laskar Desa',
+      description: 'Rekrut pasukan atau kapal di Barak Laskar (atau wilayahmu).',
+      targetView: 'village',
+      completed: false,
+      claimed: false,
+      reward: { beras: 90, besi: 50 },
+      rewardContribution: 25,
+    },
+    {
+      id: 'q_vote',
+      title: 'Suara Musyawarah',
+      description: 'Buka Balai Musyawarah dan berikan suaramu dalam voting dewan.',
+      targetView: 'musyawarah',
+      completed: false,
+      claimed: false,
+      reward: { emas: 100, garam: 40 },
+      rewardContribution: 35,
+    },
+    {
+      id: 'q_expand',
+      title: 'Ekspansi Wilayah Pertama',
+      description: 'Buka Peta Nusantara lalu rebut minimal 1 wilayah netral atau lawan.',
+      targetView: 'world',
+      completed: false,
+      claimed: false,
+      reward: { beras: 180, kayu: 120, emas: 140 },
+      rewardContribution: 80,
+    },
+  ];
+
   const state: GameState = {
     playerFactionId,
     speed: 60,
@@ -402,6 +477,16 @@ export function createInitialState(playerFactionId: string): GameState {
     winnerFactionId: null,
     activeDisasters: [],
     nextDisasterCooldownHours: 10 + Math.random() * 12,
+    quests: initialQuests,
+    battleEffects: [],
+    stats: {
+      harvests: 0,
+      upgrades: 0,
+      battlesWon: 0,
+      nodesCaptured: 0,
+      votesCast: 0,
+      recruits: 0,
+    },
     notifications: [],
   };
 
@@ -825,6 +910,21 @@ function resolveArrival(state: GameState, force: MovingForce): void {
     target.rebellionRisk = 45;
 
     state.factions[force.factionId].contributionPoints += target.isCapital ? 120 : 45;
+    if (force.factionId === state.playerFactionId) {
+      state.stats.battlesWon += 1;
+      state.stats.nodesCaptured += 1;
+    }
+    state.battleEffects = [
+      ...state.battleEffects.slice(-7),
+      {
+        id: nextId('fx'),
+        nodeId: target.id,
+        x: target.x,
+        y: target.y,
+        victory: true,
+        createdAt: Date.now(),
+      },
+    ];
 
     if (oldOwnerId && target.isCapital) {
       const oldFactionNodes = getFactionNodes(state, oldOwnerId);
@@ -886,6 +986,17 @@ function resolveArrival(state: GameState, force: MovingForce): void {
     const lossRatio = Math.min(0.7, (attPower / Math.max(1, defPower)) * 0.6);
     applyAttrition(target.garrison, lossRatio);
     target.morale = Math.max(35, target.morale - 8);
+    state.battleEffects = [
+      ...state.battleEffects.slice(-7),
+      {
+        id: nextId('fx'),
+        nodeId: target.id,
+        x: target.x,
+        y: target.y,
+        victory: false,
+        createdAt: Date.now(),
+      },
+    ];
     if (isPlayerInvolved) {
       addNotification(
         state,
@@ -1165,6 +1276,25 @@ function spawnRandomDisaster(state: GameState): void {
   );
 }
 
+export function syncQuests(state: GameState): void {
+  const b = state.playerVillage.buildings;
+  const ownedCount = getFactionNodes(state, state.playerFactionId).length;
+  state.quests = state.quests.map((q) => {
+    if (q.completed) return q;
+    let done = false;
+    if (q.id === 'q_harvest') done = state.stats.harvests >= 1;
+    else if (q.id === 'q_build_craft')
+      done = b.pandai_besi.level >= 1 || b.pasar.level >= 1;
+    else if (q.id === 'q_pendopo2') done = b.pendopo.level >= 2;
+    else if (q.id === 'q_donate') done = state.playerVillage.totalDonatedBeras >= 100;
+    else if (q.id === 'q_recruit') done = state.stats.recruits >= 1;
+    else if (q.id === 'q_vote') done = state.stats.votesCast >= 1;
+    else if (q.id === 'q_expand')
+      done = state.stats.nodesCaptured >= 1 || ownedCount >= 2;
+    return done ? { ...q, completed: true } : q;
+  });
+}
+
 export function tickWorld(rawState: GameState, deltaGameMinutes: number): GameState {
   if (deltaGameMinutes <= 0 || rawState.winnerFactionId) return rawState;
 
@@ -1174,6 +1304,7 @@ export function tickWorld(rawState: GameState, deltaGameMinutes: number): GameSt
     clonedVillageBuildings[key] = { ...rawState.playerVillage.buildings[key] };
   }
 
+  const nowMs = Date.now();
   const state: GameState = {
     ...rawState,
     nodes: { ...rawState.nodes },
@@ -1192,6 +1323,9 @@ export function tickWorld(rawState: GameState, deltaGameMinutes: number): GameSt
     proposals: rawState.proposals.map((p) => ({ ...p })),
     relations: { ...rawState.relations },
     activeDisasters: rawState.activeDisasters.map((d) => ({ ...d })),
+    quests: rawState.quests.map((q) => ({ ...q })),
+    battleEffects: rawState.battleEffects.filter((fx) => nowMs - fx.createdAt < 7000),
+    stats: { ...rawState.stats },
   };
 
   for (const id of Object.keys(state.nodes)) {
@@ -1421,6 +1555,7 @@ export function tickWorld(rawState: GameState, deltaGameMinutes: number): GameSt
   }
 
   recomputeSupplyAndRates(state);
+  syncQuests(state);
   return state;
 }
 
@@ -1531,9 +1666,14 @@ export function recruitTroops(
         contributionPoints: faction.contributionPoints + amount,
       },
     },
+    stats: {
+      ...rawState.stats,
+      recruits: rawState.stats.recruits + 1,
+    },
   };
   spendResources(state.factions[rawState.playerFactionId].resources, totalCost);
   recomputeSupplyAndRates(state);
+  syncQuests(state);
   addNotification(state, `+${amount} ${unitType} direkrut di ${node.name}.`, 'success');
   return { state };
 }
@@ -1839,6 +1979,7 @@ export function castVote(
     relations: { ...rawState.relations },
     prasasti: [...rawState.prasasti],
     notifications: [...rawState.notifications],
+    stats: { ...rawState.stats, votesCast: rawState.stats.votesCast + 1 },
   };
 
   const prop = state.proposals.find((p) => p.id === proposalId);
@@ -1850,6 +1991,7 @@ export function castVote(
 
   // Instant finalize in solo playtest so players see immediate feedback
   resolveProposal(state, prop);
+  syncQuests(state);
   return state;
 }
 
@@ -1953,6 +2095,7 @@ export function chooseMandalaOutcome(
   }
 
   recomputeSupplyAndRates(state);
+  syncQuests(state);
   return state;
 }
 
@@ -2111,10 +2254,15 @@ export function upgradeVillageBuilding(
         contributionPoints: faction.contributionPoints + 25,
       },
     },
+    stats: {
+      ...rawState.stats,
+      upgrades: rawState.stats.upgrades + 1,
+    },
   };
 
   spendResources(state.factions[rawState.playerFactionId].resources, cost);
   recomputeSupplyAndRates(state);
+  syncQuests(state);
   addNotification(
     state,
     `${meta.icon} ${meta.name} naik ke Lv.${newLevel}! (+25 Poin Kontribusi Fraksi)`,
@@ -2139,7 +2287,7 @@ export function harvestVillageBuilding(
     newResources.rempah += Math.floor(amount * 0.35);
   }
 
-  return {
+  const nextState: GameState = {
     ...rawState,
     playerVillage: {
       ...rawState.playerVillage,
@@ -2155,7 +2303,13 @@ export function harvestVillageBuilding(
         resources: newResources,
       },
     },
+    stats: {
+      ...rawState.stats,
+      harvests: rawState.stats.harvests + 1,
+    },
   };
+  syncQuests(nextState);
+  return nextState;
 }
 
 export function harvestAllVillage(rawState: GameState): GameState {
@@ -2163,6 +2317,7 @@ export function harvestAllVillage(rawState: GameState): GameState {
   for (const key of Object.keys(rawState.playerVillage.buildings) as VillageBuildingId[]) {
     state = harvestVillageBuilding(state, key);
   }
+  syncQuests(state);
   addNotification(state, 'Semua hasil panen & produksi desa telah disimpan ke lumbung!', 'success');
   return state;
 }
@@ -2217,10 +2372,195 @@ export function donateSupplyToFaction(rawState: GameState): { state: GameState; 
 
   spendResources(state.factions[rawState.playerFactionId].resources, cost);
   recomputeSupplyAndRates(state);
+  syncQuests(state);
   addNotification(
     state,
     `Konvoi supply dari desamu diterima fraksi! +65 Poin Kontribusi (Jabatan: ${nextRole}).`,
     'success',
   );
   return { state };
+}
+
+export function claimQuestReward(
+  rawState: GameState,
+  questId: string,
+): { state: GameState; error?: string } {
+  const q = rawState.quests.find((item) => item.id === questId);
+  if (!q) return { state: rawState, error: 'Misi tidak ditemukan.' };
+  if (!q.completed) return { state: rawState, error: 'Misi belum selesai.' };
+  if (q.claimed) return { state: rawState, error: 'Hadiah misi sudah diklaim.' };
+
+  const faction = rawState.factions[rawState.playerFactionId];
+  const newResources = { ...faction.resources };
+  addResources(newResources, q.reward);
+
+  const newPts = faction.contributionPoints + q.rewardContribution;
+  const nextRole: PlayerRoleInFaction =
+    newPts >= 500
+      ? 'Adipati'
+      : newPts >= 350
+        ? 'Syahbandar'
+        : newPts >= 200
+          ? 'Kepala Desa'
+          : 'Kepala Dusun';
+
+  const state: GameState = {
+    ...rawState,
+    quests: rawState.quests.map((item) =>
+      item.id === questId ? { ...item, claimed: true } : item,
+    ),
+    playerVillage: {
+      ...rawState.playerVillage,
+      role: nextRole,
+    },
+    factions: {
+      ...rawState.factions,
+      [rawState.playerFactionId]: {
+        ...faction,
+        resources: newResources,
+        contributionPoints: newPts,
+      },
+    },
+  };
+  recomputeSupplyAndRates(state);
+  addNotification(state, `Hadiah Misi "${q.title}" diklaim! (+${q.rewardContribution} Kontribusi)`, 'success');
+  return { state };
+}
+
+export function tradeMarketResource(
+  rawState: GameState,
+  tradeType: MarketTradeType,
+): { state: GameState; error?: string } {
+  const pasarLvl = rawState.playerVillage.buildings.pasar.level;
+  if (pasarLvl < 1) {
+    return { state: rawState, error: 'Bangun Pasar Desa (Lv.1) terlebih dahulu untuk berdagang.' };
+  }
+
+  const faction = rawState.factions[rawState.playerFactionId];
+  const newRes = { ...faction.resources };
+  let msg = '';
+
+  if (tradeType === 'sell_rempah') {
+    if (newRes.rempah < 30) return { state: rawState, error: 'Butuh minimal 30 Rempah.' };
+    newRes.rempah -= 30;
+    const goldGain = 75 + (pasarLvl - 1) * 10;
+    newRes.emas += goldGain;
+    msg = `30 Rempah terjual di Pasar Desa → +${goldGain} Emas.`;
+  } else if (tradeType === 'buy_beras') {
+    if (newRes.emas < 50) return { state: rawState, error: 'Butuh 50 Emas untuk membeli Beras.' };
+    newRes.emas -= 50;
+    const riceGain = 120 + (pasarLvl - 1) * 15;
+    newRes.beras += riceGain;
+    msg = `Membeli ${riceGain} Beras seharga 50 Emas.`;
+  } else {
+    if (newRes.emas < 50) return { state: rawState, error: 'Butuh 50 Emas untuk membeli Kayu Jati.' };
+    newRes.emas -= 50;
+    const woodGain = 100 + (pasarLvl - 1) * 15;
+    newRes.kayu += woodGain;
+    msg = `Membeli ${woodGain} Kayu Jati seharga 50 Emas.`;
+  }
+
+  const state: GameState = {
+    ...rawState,
+    factions: {
+      ...rawState.factions,
+      [rawState.playerFactionId]: {
+        ...faction,
+        resources: newRes,
+      },
+    },
+  };
+  addNotification(state, msg, 'success');
+  return { state };
+}
+
+export function estimateBattleOdds(
+  state: GameState,
+  fromNodeId: string,
+  toNodeId: string,
+  ratio: number,
+): { odds: 'Unggul' | 'Seimbang' | 'Berisiko'; etaHours: number; sendCount: number } | null {
+  const fromNode = state.nodes[fromNodeId];
+  const toNode = state.nodes[toNodeId];
+  if (!fromNode || !toNode) return null;
+
+  const route = findShortestPath(state, fromNodeId, toNodeId);
+  if (!route) return null;
+
+  const send: ArmyComposition = {
+    infanteri: Math.floor(fromNode.garrison.infanteri * ratio),
+    pemanah: Math.floor(fromNode.garrison.pemanah * ratio),
+    kavaleri: Math.floor(fromNode.garrison.kavaleri * ratio),
+    meriam: Math.floor(fromNode.garrison.meriam * ratio),
+    armada: Math.floor(fromNode.garrison.armada * ratio),
+  };
+
+  let attPower = computeArmyPower(send, state.playerFactionId, true);
+  if (fromNode.supplyStatus === 'terancam') attPower *= 0.85;
+  if (fromNode.supplyStatus === 'terputus') attPower *= 0.6;
+  const attDef = FACTIONS_BY_ID[state.playerFactionId];
+  if (attDef) attPower *= 1 + attDef.commander.combatBonus;
+
+  const defenderDef = toNode.ownerFactionId ? FACTIONS_BY_ID[toNode.ownerFactionId] : undefined;
+  let defPower = computeArmyPower(toNode.garrison, toNode.ownerFactionId, true);
+  const fortBonus = 1 + toNode.buildings.benteng * 0.25 + (toNode.isCapital ? 0.2 : 0);
+  defPower *= fortBonus * (defenderDef ? defenderDef.modifiers.defenseBonus : 1);
+
+  let totalHours = 0;
+  for (let i = 0; i < route.edges.length; i++) {
+    const segFrom = route.path[i];
+    const e = route.edges[i];
+    const spd = getEdgeSpeedFactor(state, e, state.playerFactionId, segFrom);
+    totalHours += e.distance / Math.max(20, spd);
+  }
+
+  const ratioPow = attPower / Math.max(1, defPower);
+  const odds: 'Unggul' | 'Seimbang' | 'Berisiko' =
+    ratioPow >= 1.25 ? 'Unggul' : ratioPow >= 0.85 ? 'Seimbang' : 'Berisiko';
+
+  return {
+    odds,
+    etaHours: Math.max(0.5, Math.round(totalHours * 10) / 10),
+    sendCount: totalTroops(send),
+  };
+}
+
+const SAVE_STORAGE_KEY = 'mandala_save_v1';
+
+export function saveGameState(state: GameState): void {
+  try {
+    localStorage.setItem(SAVE_STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // ignore storage limits
+  }
+}
+
+export function loadSavedGameState(): GameState | null {
+  try {
+    const raw = localStorage.getItem(SAVE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<GameState>;
+    if (
+      !parsed ||
+      typeof parsed.playerFactionId !== 'string' ||
+      !parsed.nodes ||
+      !parsed.factions ||
+      !parsed.playerVillage ||
+      !Array.isArray(parsed.quests) ||
+      !parsed.stats
+    ) {
+      return null;
+    }
+    return parsed as GameState;
+  } catch {
+    return null;
+  }
+}
+
+export function clearSavedGameState(): void {
+  try {
+    localStorage.removeItem(SAVE_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
 }

@@ -8,6 +8,8 @@ import {
   ScrollText,
   ShieldAlert,
   Sparkles,
+  Volume2,
+  VolumeX,
   Wind,
 } from 'lucide-react';
 import { TIER_REQUIREMENTS } from '../game/engine';
@@ -18,6 +20,8 @@ interface TopHudProps {
   state: GameState;
   viewMode: 'village' | 'world';
   showSupplyOverlay: boolean;
+  muted: boolean;
+  onToggleMute: () => void;
   onChangeSpeed: (speed: 0 | 1 | 60 | 360) => void;
   onJumpToSiege: () => void;
   onToggleSupply: () => void;
@@ -40,6 +44,8 @@ export const TopHud: React.FC<TopHudProps> = ({
   state,
   viewMode,
   showSupplyOverlay,
+  muted,
+  onToggleMute,
   onChangeSpeed,
   onJumpToSiege,
   onToggleSupply,
@@ -302,6 +308,15 @@ export const TopHud: React.FC<TopHudProps> = ({
           >
             <ScrollText size={14} />
             Diplomasi & Prasasti {activeWarsCount > 0 ? `⚔${activeWarsCount}` : ''}
+          </button>
+
+          <button
+            onClick={onToggleMute}
+            className="btn-ghost"
+            title={muted ? 'Nyalakan Suara Gamelan' : 'Bisukan Suara'}
+            style={{ padding: '5px 8px', borderRadius: 8, display: 'flex', alignItems: 'center' }}
+          >
+            {muted ? <VolumeX size={14} color="#fca5a5" /> : <Volume2 size={14} color="#86efac" />}
           </button>
         </div>
       </div>

@@ -1,9 +1,12 @@
 import React, { useMemo, useState } from 'react';
-import { Compass, Crown, Shield, Swords, Wind } from 'lucide-react';
-import { FACTIONS } from '../game/factions';
-import { FactionDef, IslandRegion } from '../game/types';
+import { Compass, Crown, PlayCircle, Shield, Swords, Trash2, Wind } from 'lucide-react';
+import { FACTIONS, FACTIONS_BY_ID } from '../game/factions';
+import { FactionDef, GameState, IslandRegion } from '../game/types';
 
 interface FactionSelectScreenProps {
+  savedGame: GameState | null;
+  onResumeSaved: () => void;
+  onClearSaved: () => void;
   onStart: (factionId: string) => void;
 }
 
@@ -17,7 +20,13 @@ const REGIONS: ('Semua' | IslandRegion)[] = [
   'Maluku & Papua',
 ];
 
-export const FactionSelectScreen: React.FC<FactionSelectScreenProps> = ({ onStart }) => {
+export const FactionSelectScreen: React.FC<FactionSelectScreenProps> = ({
+  savedGame,
+  onResumeSaved,
+  onClearSaved,
+  onStart,
+}) => {
+  const savedFaction = savedGame ? FACTIONS_BY_ID[savedGame.playerFactionId] : null;
   const [regionFilter, setRegionFilter] = useState<'Semua' | IslandRegion>('Semua');
   const [selectedId, setSelectedId] = useState<string>('singasari');
 
@@ -76,6 +85,66 @@ export const FactionSelectScreen: React.FC<FactionSelectScreenProps> = ({ onStar
             Mandala & Angin Muson.
           </p>
         </div>
+
+        {/* Resume Saved Season Banner */}
+        {savedGame && savedFaction && (
+          <div
+            className="panel-surface"
+            style={{
+              borderRadius: 14,
+              padding: '14px 18px',
+              marginBottom: 20,
+              display: 'flex',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 12,
+              borderColor: 'var(--gold)',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+              <span style={{ fontSize: 28 }}>{savedFaction.crest}</span>
+              <div>
+                <div style={{ fontSize: 11, color: '#86efac', fontWeight: 700 }}>
+                  PROGRES TERSIMPAN DITEMUKAN
+                </div>
+                <div style={{ fontSize: 16, fontWeight: 700, color: 'var(--gold-bright)' }}>
+                  {savedGame.playerVillage.name} ({savedFaction.name})
+                </div>
+                <div style={{ fontSize: 12, color: 'var(--parchment-muted)' }}>
+                  Hari {savedGame.day} • {String(savedGame.hour).padStart(2, '0')}:
+                  {String(savedGame.minute).padStart(2, '0')} WIB • Jabatan:{' '}
+                  <strong>{savedGame.playerVillage.role}</strong>
+                </div>
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button
+                onClick={onResumeSaved}
+                className="btn-gold pulse-gold"
+                style={{
+                  padding: '10px 18px',
+                  borderRadius: 10,
+                  fontSize: 13,
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                }}
+              >
+                <PlayCircle size={16} /> Lanjutkan Permainan
+              </button>
+              <button
+                onClick={onClearSaved}
+                className="btn-ghost"
+                title="Hapus simpanan lama"
+                style={{ padding: '10px 12px', borderRadius: 10 }}
+              >
+                <Trash2 size={15} />
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Region Filter Tabs */}
         <div

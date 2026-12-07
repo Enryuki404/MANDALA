@@ -3,6 +3,8 @@ import { Hammer, PackageCheck, Shield, Swords, Truck, X } from 'lucide-react';
 import {
   BUILDING_COSTS,
   UNIT_COSTS,
+  estimateBattleOdds,
+  findShortestPath,
   getFactionNodes,
   getRelation,
   totalTroops,
@@ -21,6 +23,8 @@ const DISASTER_ICONS: Record<DisasterType, string> = {
 interface NodeInspectorProps {
   state: GameState;
   nodeId: string;
+  dispatchRatio: number;
+  onChangeDispatchRatio: (ratio: number) => void;
   onClose: () => void;
   onUpgradeBuilding: (nodeId: string, b: BuildingType) => void;
   onRecruit: (nodeId: string, unit: UnitType, amount: number) => void;
@@ -51,6 +55,8 @@ const UNIT_LABELS: { key: UnitType; label: string }[] = [
 export const NodeInspector: React.FC<NodeInspectorProps> = ({
   state,
   nodeId,
+  dispatchRatio,
+  onChangeDispatchRatio,
   onClose,
   onUpgradeBuilding,
   onRecruit,
@@ -73,6 +79,23 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
     : 'damai';
   const playerNodes = getFactionNodes(state, state.playerFactionId);
 
+  let tacticalPreview: ReturnType<typeof estimateBattleOdds> = null;
+  if (!isPlayerOwned) {
+    const readyNodes = playerNodes.filter((n) => totalTroops(n.garrison) >= 15);
+    let bestFrom = readyNodes[0];
+    let bestSteps = Infinity;
+    for (const c of readyNodes) {
+      const p = findShortestPath(state, c.id, node.id);
+      if (p && p.path.length < bestSteps) {
+        bestSteps = p.path.length;
+        bestFrom = c;
+      }
+    }
+    if (bestFrom) {
+      tacticalPreview = estimateBattleOdds(state, bestFrom.id, node.id, dispatchRatio);
+    }
+  }
+
   const supplyColor =
     node.supplyStatus === 'aman'
       ? '#22c55e'
@@ -82,7 +105,7 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
 
   return (
     <aside
-      className="panel-surface"
+      className="panel-surface drawer-panel"
       style={{
         position: 'absolute',
         top: 12,
@@ -227,6 +250,24 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
         {/* Action buttons for player vs enemy/neutral */}
         {isPlayerOwned ? (
           <>
+            <div style={{ background: 'rgba(0,0,0,0.2)', padding: 8, borderRadius: 9 }}>
+              <div style={{ fontSize: 10, color: 'var(--parchment-muted)', marginBottom: 5 }}>
+                Porsi Pasukan Diberangkatkan: <strong style={{ color: 'var(--gold-bright)' }}>{Math.round(dispatchRatio * 100)}%</strong>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 5 }}>
+                {[0.25, 0.5, 0.75, 1].map((r) => (
+                  <button
+                    key={r}
+                    onClick={() => onChangeDispatchRatio(r)}
+                    className={dispatchRatio === r ? 'btn-gold' : 'btn-ghost'}
+                    style={{ padding: '4px 0', borderRadius: 6, fontSize: 11 }}
+                  >
+                    {Math.round(r * 100)}%
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
               <button
                 onClick={onStartDispatchArmy}
@@ -362,6 +403,54 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
                     }`
                   : `Status dengan ${ownerDef?.name}: ${rel.toUpperCase()}. Untuk merebut wilayahnya, sahkan Declare War di Balai Musyawarah terlebih dahulu.`}
             </div>
+
+            {tacticalPreview && (node.ownerFactionId === null || rel === 'perang') && (
+              <div
+                style={{
+                  background: 'rgba(0,0,0,0.28)',
+                  border: '1px solid rgba(212,168,83,0.28)',
+                  borderRadius: 9,
+                  padding: 10,
+                  fontSize: 11,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                  <span>Porsi Serangan:</span>
+                  <div style={{ display: 'flex', gap: 4 }}>
+                    {[0.25, 0.5, 0.75, 1].map((r) => (
+                      <button
+                        key={r}
+                        onClick={() => onChangeDispatchRatio(r)}
+                        className={dispatchRatio === r ? 'btn-gold' : 'btn-ghost'}
+                        style={{ padding: '2px 7px', borderRadius: 5, fontSize: 10 }}
+                      >
+                        {Math.round(r * 100)}%
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span>
+                    Perkiraan:{' '}
+                    <strong
+                      style={{
+                        color:
+                          tacticalPreview.odds === 'Unggul'
+                            ? '#86efac'
+                            : tacticalPreview.odds === 'Seimbang'
+                              ? '#fde047'
+                              : '#fca5a5',
+                      }}
+                    >
+                      {tacticalPreview.odds.toUpperCase()}
+                    </strong>
+                  </span>
+                  <span style={{ color: 'var(--parchment-muted)' }}>
+                    {tacticalPreview.sendCount} org • ~{tacticalPreview.etaHours}j
+                  </span>
+                </div>
+              </div>
+            )}
 
             {node.ownerFactionId === null || rel === 'perang' ? (
               <button

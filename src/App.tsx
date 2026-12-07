@@ -4,6 +4,7 @@ import { DiplomacyPrasastiModal } from './components/DiplomacyPrasastiModal';
 import { FactionSelectScreen } from './components/FactionSelectScreen';
 import { MusyawarahModal } from './components/MusyawarahModal';
 import { NodeInspector } from './components/NodeInspector';
+import { QuestTracker } from './components/QuestTracker';
 import { TopHud } from './components/TopHud';
 import { VillageViewCanvas } from './components/VillageViewCanvas';
 import { WorldMapCanvas } from './components/WorldMapCanvas';
@@ -11,6 +12,8 @@ import {
   advanceToNextSiegeWindow,
   castVote,
   chooseMandalaOutcome,
+  claimQuestReward,
+  clearSavedGameState,
   createInitialState,
   dispatchArmy,
   donateSupplyToFaction,
@@ -18,45 +21,123 @@ import {
   getFactionNodes,
   harvestAllVillage,
   harvestVillageBuilding,
+  loadSavedGameState,
   recruitTroops,
   respondUltimatum,
+  saveGameState,
   sendDisasterRelief,
   sendSupplyConvoy,
   stabilizeNode,
   submitProposal,
   tickWorld,
   totalTroops,
+  tradeMarketResource,
   upgradeFactionTier,
   upgradeNodeBuilding,
   upgradeVillageBuilding,
 } from './game/engine';
 import { FACTIONS_BY_ID } from './game/factions';
+import {
+  isSoundMuted,
+  playBattle,
+  playClick,
+  playDisaster,
+  playHarvest,
+  playMarch,
+  playQuestClaim,
+  playRecruit,
+  playUpgrade,
+  playVote,
+  setSoundMuted,
+} from './game/sound';
 import { GameState } from './game/types';
 
 export function App() {
+  const [savedPreview, setSavedPreview] = useState<GameState | null>(() => loadSavedGameState());
   const [gameState, setGameState] = useState<GameState | null>(null);
   const [viewMode, setViewMode] = useState<'village' | 'world'>('village');
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [dispatchMode, setDispatchMode] = useState<'none' | 'army' | 'convoy'>('none');
+  const [dispatchRatio, setDispatchRatio] = useState<number>(0.65);
   const [showSupplyOverlay, setShowSupplyOverlay] = useState<boolean>(true);
   const [openModal, setOpenModal] = useState<'none' | 'musyawarah' | 'diplomasi'>('none');
+  const [muted, setMuted] = useState<boolean>(() => isSoundMuted());
   const [toast, setToast] = useState<string | null>(null);
 
   const toastTimerRef = useRef<number | null>(null);
+  const prevDisasterCountRef = useRef<number>(0);
+  const prevBattleCountRef = useRef<number>(0);
+
   const showToast = (msg: string) => {
     setToast(msg);
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => setToast(null), 4200);
   };
 
+  const handleToggleMute = () => {
+    const next = !muted;
+    setMuted(next);
+    setSoundMuted(next);
+    if (!next) playClick();
+  };
+
   const handleStartSeason = (factionId: string) => {
+    playUpgrade();
     const initial = createInitialState(factionId);
+    saveGameState(initial);
+    setSavedPreview(initial);
     setGameState(initial);
     setViewMode('village');
     setSelectedNodeId(FACTIONS_BY_ID[factionId].capitalNodeId);
     setDispatchMode('none');
     setOpenModal('none');
   };
+
+  const handleResumeSaved = () => {
+    if (!savedPreview) return;
+    playClick();
+    setGameState(savedPreview);
+    setViewMode('village');
+    setSelectedNodeId(savedPreview.playerVillage.homeNodeId);
+    setDispatchMode('none');
+    setOpenModal('none');
+  };
+
+  const handleClearSaved = () => {
+    clearSavedGameState();
+    setSavedPreview(null);
+  };
+
+  // Auto-save every 4 seconds while playing
+  const latestStateRef = useRef<GameState | null>(null);
+  latestStateRef.current = gameState;
+  useEffect(() => {
+    if (!gameState) return;
+    const id = window.setInterval(() => {
+      if (latestStateRef.current) {
+        saveGameState(latestStateRef.current);
+      }
+    }, 4000);
+    return () => {
+      window.clearInterval(id);
+      if (latestStateRef.current) saveGameState(latestStateRef.current);
+    };
+  }, [Boolean(gameState)]);
+
+  // Audio feedback for incoming disasters & battles
+  useEffect(() => {
+    if (!gameState) return;
+    if (gameState.activeDisasters.length > prevDisasterCountRef.current) {
+      playDisaster();
+    }
+    prevDisasterCountRef.current = gameState.activeDisasters.length;
+
+    const latestFx = gameState.battleEffects[gameState.battleEffects.length - 1];
+    if (gameState.battleEffects.length > prevBattleCountRef.current && latestFx) {
+      playBattle(latestFx.victory);
+    }
+    prevBattleCountRef.current = gameState.battleEffects.length;
+  }, [gameState?.activeDisasters.length, gameState?.battleEffects.length]);
 
   // Simulation loop driven by requestAnimationFrame
   useEffect(() => {
@@ -89,20 +170,35 @@ export function App() {
   }, [Boolean(gameState), gameState?.speed]);
 
   if (!gameState) {
-    return <FactionSelectScreen onStart={handleStartSeason} />;
+    return (
+      <FactionSelectScreen
+        savedGame={savedPreview}
+        onResumeSaved={handleResumeSaved}
+        onClearSaved={handleClearSaved}
+        onStart={handleStartSeason}
+      />
+    );
   }
 
-  const handleActionResult = (res: { state: GameState; error?: string }) => {
+  const handleActionResult = (
+    res: { state: GameState; error?: string },
+    onSuccessSound?: () => void,
+  ) => {
     setGameState(res.state);
-    if (res.error) showToast(res.error);
+    if (res.error) {
+      showToast(res.error);
+    } else {
+      onSuccessSound?.();
+      saveGameState(res.state);
+    }
   };
 
   const handleDispatchTarget = (targetNodeId: string) => {
     if (!selectedNodeId) return;
     if (dispatchMode === 'army') {
-      handleActionResult(dispatchArmy(gameState, selectedNodeId, targetNodeId));
+      handleActionResult(dispatchArmy(gameState, selectedNodeId, targetNodeId, dispatchRatio), playMarch);
     } else if (dispatchMode === 'convoy') {
-      handleActionResult(sendSupplyConvoy(gameState, selectedNodeId, targetNodeId));
+      handleActionResult(sendSupplyConvoy(gameState, selectedNodeId, targetNodeId), playMarch);
     }
     setDispatchMode('none');
   };
@@ -126,7 +222,7 @@ export function App() {
       }
     }
 
-    handleActionResult(dispatchArmy(gameState, bestNode.id, targetNodeId));
+    handleActionResult(dispatchArmy(gameState, bestNode.id, targetNodeId, dispatchRatio), playMarch);
   };
 
   const latestNotif = gameState.notifications[0];
@@ -137,15 +233,24 @@ export function App() {
         state={gameState}
         viewMode={viewMode}
         showSupplyOverlay={showSupplyOverlay}
+        muted={muted}
+        onToggleMute={handleToggleMute}
         onChangeSpeed={(speed) => setGameState((s) => (s ? { ...s, speed } : s))}
         onJumpToSiege={() => {
+          playClick();
           setGameState((s) => (s ? advanceToNextSiegeWindow(s) : s));
           showToast('Waktu dipercepat ke Siege Window (19.00 WIB)!');
         }}
         onToggleSupply={() => setShowSupplyOverlay((v) => !v)}
-        onOpenMusyawarah={() => setOpenModal('musyawarah')}
-        onOpenDiplomacy={() => setOpenModal('diplomasi')}
-        onUpgradeTier={() => handleActionResult(upgradeFactionTier(gameState))}
+        onOpenMusyawarah={() => {
+          playClick();
+          setOpenModal('musyawarah');
+        }}
+        onOpenDiplomacy={() => {
+          playClick();
+          setOpenModal('diplomasi');
+        }}
+        onUpgradeTier={() => handleActionResult(upgradeFactionTier(gameState), playUpgrade)}
         onFocusDisaster={(nid) => {
           setViewMode('world');
           setSelectedNodeId(nid);
@@ -156,12 +261,28 @@ export function App() {
         {viewMode === 'village' ? (
           <VillageViewCanvas
             state={gameState}
-            onUpgradeBuilding={(bid) => handleActionResult(upgradeVillageBuilding(gameState, bid))}
-            onHarvestBuilding={(bid) => setGameState((s) => (s ? harvestVillageBuilding(s, bid) : s))}
-            onHarvestAll={() => setGameState((s) => (s ? harvestAllVillage(s) : s))}
-            onDonateSupply={() => handleActionResult(donateSupplyToFaction(gameState))}
+            onUpgradeBuilding={(bid) =>
+              handleActionResult(upgradeVillageBuilding(gameState, bid), playUpgrade)
+            }
+            onHarvestBuilding={(bid) => {
+              playHarvest();
+              setGameState((s) => (s ? harvestVillageBuilding(s, bid) : s));
+            }}
+            onHarvestAll={() => {
+              playHarvest();
+              setGameState((s) => (s ? harvestAllVillage(s) : s));
+            }}
+            onDonateSupply={() =>
+              handleActionResult(donateSupplyToFaction(gameState), playQuestClaim)
+            }
+            onTradeMarket={(t) =>
+              handleActionResult(tradeMarketResource(gameState, t), playHarvest)
+            }
             onRecruitHome={(u, amt) =>
-              handleActionResult(recruitTroops(gameState, gameState.playerVillage.homeNodeId, u, amt))
+              handleActionResult(
+                recruitTroops(gameState, gameState.playerVillage.homeNodeId, u, amt),
+                playRecruit,
+              )
             }
             onOpenMusyawarah={() => setOpenModal('musyawarah')}
           />
@@ -171,15 +292,30 @@ export function App() {
             selectedNodeId={selectedNodeId}
             dispatchMode={dispatchMode}
             showSupplyOverlay={showSupplyOverlay}
-            onSelectNode={(id) => setSelectedNodeId(id)}
+            onSelectNode={(id) => {
+              playClick();
+              setSelectedNodeId(id);
+            }}
             onDispatchTarget={handleDispatchTarget}
             onCancelDispatch={() => setDispatchMode('none')}
           />
         )}
 
+        {/* Guided Chapter 1 Quest Tracker */}
+        <QuestTracker
+          quests={gameState.quests}
+          onClaim={(qid) => handleActionResult(claimQuestReward(gameState, qid), playQuestClaim)}
+          onNavigateTarget={(target) => {
+            playClick();
+            if (target === 'musyawarah') setOpenModal('musyawarah');
+            else setViewMode(target);
+          }}
+        />
+
         {/* RoK-style Bottom-Left View Switcher */}
         <button
           onClick={() => {
+            playClick();
             setDispatchMode('none');
             setViewMode((v) => (v === 'village' ? 'world' : 'village'));
           }}
@@ -242,17 +378,27 @@ export function App() {
           <NodeInspector
             state={gameState}
             nodeId={selectedNodeId}
+            dispatchRatio={dispatchRatio}
+            onChangeDispatchRatio={setDispatchRatio}
             onClose={() => {
               setSelectedNodeId(null);
               setDispatchMode('none');
             }}
-            onUpgradeBuilding={(nid, b) => handleActionResult(upgradeNodeBuilding(gameState, nid, b))}
-            onRecruit={(nid, u, amt) => handleActionResult(recruitTroops(gameState, nid, u, amt))}
+            onUpgradeBuilding={(nid, b) =>
+              handleActionResult(upgradeNodeBuilding(gameState, nid, b), playUpgrade)
+            }
+            onRecruit={(nid, u, amt) =>
+              handleActionResult(recruitTroops(gameState, nid, u, amt), playRecruit)
+            }
             onStartDispatchArmy={() => setDispatchMode('army')}
             onStartDispatchConvoy={() => setDispatchMode('convoy')}
             onAttackSelectedFromNearest={handleAttackFromNearest}
-            onStabilizeNode={(nid) => handleActionResult(stabilizeNode(gameState, nid))}
-            onSendDisasterRelief={(nid) => handleActionResult(sendDisasterRelief(gameState, nid))}
+            onStabilizeNode={(nid) =>
+              handleActionResult(stabilizeNode(gameState, nid), playUpgrade)
+            }
+            onSendDisasterRelief={(nid) =>
+              handleActionResult(sendDisasterRelief(gameState, nid), playQuestClaim)
+            }
             onOpenMusyawarah={() => setOpenModal('musyawarah')}
           />
         )}
@@ -263,8 +409,13 @@ export function App() {
         <MusyawarahModal
           state={gameState}
           onClose={() => setOpenModal('none')}
-          onVote={(pid, ch) => setGameState((s) => (s ? castVote(s, pid, ch) : s))}
-          onSubmitProposal={(payload) => handleActionResult(submitProposal(gameState, payload))}
+          onVote={(pid, ch) => {
+            playVote();
+            setGameState((s) => (s ? castVote(s, pid, ch) : s));
+          }}
+          onSubmitProposal={(payload) =>
+            handleActionResult(submitProposal(gameState, payload), playVote)
+          }
         />
       )}
 
@@ -272,8 +423,14 @@ export function App() {
         <DiplomacyPrasastiModal
           state={gameState}
           onClose={() => setOpenModal('none')}
-          onRespondUltimatum={(wid, pay) => setGameState((s) => (s ? respondUltimatum(s, wid, pay) : s))}
-          onRestartSeason={() => setGameState(null)}
+          onRespondUltimatum={(wid, pay) =>
+            setGameState((s) => (s ? respondUltimatum(s, wid, pay) : s))
+          }
+          onRestartSeason={() => {
+            saveGameState(gameState);
+            setSavedPreview(gameState);
+            setGameState(null);
+          }}
         />
       )}
 

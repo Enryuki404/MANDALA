@@ -278,6 +278,37 @@ export interface PlayerVillage {
   totalDonatedBeras: number;
 }
 
+export type MarketTradeType = 'sell_rempah' | 'buy_beras' | 'buy_kayu';
+
+export interface QuestItem {
+  id: string;
+  title: string;
+  description: string;
+  targetView: 'village' | 'world' | 'musyawarah';
+  completed: boolean;
+  claimed: boolean;
+  reward: Partial<ResourcePool>;
+  rewardContribution: number;
+}
+
+export interface BattleEffect {
+  id: string;
+  nodeId: string;
+  x: number;
+  y: number;
+  victory: boolean;
+  createdAt: number;
+}
+
+export interface GameStats {
+  harvests: number;
+  upgrades: number;
+  battlesWon: number;
+  nodesCaptured: number;
+  votesCast: number;
+  recruits: number;
+}
+
 export interface GameState {
   playerFactionId: string;
   speed: 0 | 1 | 60 | 360;
@@ -302,5 +333,8 @@ export interface GameState {
   winnerFactionId: string | null;
   activeDisasters: ActiveDisaster[];
   nextDisasterCooldownHours: number;
+  quests: QuestItem[];
+  battleEffects: BattleEffect[];
+  stats: GameStats;
   notifications: GameNotification[];
 }
