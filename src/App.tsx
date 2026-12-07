@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Crown, Globe, Handshake, Home, Shield } from 'lucide-react';
+import { BattlePreviewModal } from './components/BattlePreviewModal';
 import { DiplomacyPrasastiModal } from './components/DiplomacyPrasastiModal';
 import { FactionSelectScreen } from './components/FactionSelectScreen';
 import { MusyawarahModal } from './components/MusyawarahModal';
@@ -10,21 +11,24 @@ import { VillageViewCanvas } from './components/VillageViewCanvas';
 import { WorldMapCanvas } from './components/WorldMapCanvas';
 import {
   advanceToNextSiegeWindow,
+  buildBridge,
+  buildMountainPass,
   castVote,
   chooseMandalaOutcome,
   claimQuestReward,
   clearSavedGameState,
   createInitialState,
   demolishVillageBuilding,
+  destroyBridge,
   dispatchArmy,
   donateSupplyToFaction,
-  findShortestPath,
-  getFactionNodes,
+  findBestAttackSource,
   harvestAllVillage,
   harvestPlacedBuilding,
   loadSavedGameState,
   moveVillageBuilding,
   placeVillageBuilding,
+  previewBattle,
   recruitTroops,
   respondUltimatum,
   saveGameState,
@@ -33,7 +37,6 @@ import {
   stabilizeNode,
   submitProposal,
   tickWorld,
-  totalTroops,
   tradeMarketResource,
   upgradeFactionTier,
   upgradeNodeBuilding,
@@ -58,10 +61,15 @@ import { GameState } from './game/types';
 export function App() {
   const [savedPreview, setSavedPreview] = useState<GameState | null>(() => loadSavedGameState());
   const [gameState, setGameState] = useState<GameState | null>(null);
-  const [viewMode, setViewMode] = useState<'village' | 'world'>('village');
+  const [viewMode, setViewMode] = useState<'village' | 'world'>('world');
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [dispatchMode, setDispatchMode] = useState<'none' | 'army' | 'convoy'>('none');
   const [dispatchRatio, setDispatchRatio] = useState<number>(0.65);
+  const [pendingBattle, setPendingBattle] = useState<{
+    fromNodeId: string;
+    toNodeId: string;
+    ratio: number;
+  } | null>(null);
   const [showSupplyOverlay, setShowSupplyOverlay] = useState<boolean>(true);
   const [openModal, setOpenModal] = useState<'none' | 'musyawarah' | 'diplomasi'>('none');
   const [muted, setMuted] = useState<boolean>(() => isSoundMuted());
@@ -90,9 +98,10 @@ export function App() {
     saveGameState(initial);
     setSavedPreview(initial);
     setGameState(initial);
-    setViewMode('village');
+    setViewMode('world');
     setSelectedNodeId(FACTIONS_BY_ID[factionId].capitalNodeId);
     setDispatchMode('none');
+    setPendingBattle(null);
     setOpenModal('none');
   };
 
@@ -100,9 +109,10 @@ export function App() {
     if (!savedPreview) return;
     playClick();
     setGameState(savedPreview);
-    setViewMode('village');
+    setViewMode('world');
     setSelectedNodeId(savedPreview.playerVillage.homeNodeId);
     setDispatchMode('none');
+    setPendingBattle(null);
     setOpenModal('none');
   };
 
@@ -199,7 +209,13 @@ export function App() {
   const handleDispatchTarget = (targetNodeId: string) => {
     if (!selectedNodeId) return;
     if (dispatchMode === 'army') {
-      handleActionResult(dispatchArmy(gameState, selectedNodeId, targetNodeId, dispatchRatio), playMarch);
+      const targetNode = gameState.nodes[targetNodeId];
+      if (targetNode && targetNode.ownerFactionId !== gameState.playerFactionId) {
+        // Show pre-battle terrain modifier preview modal before attacking enemy/neutral
+        setPendingBattle({ fromNodeId: selectedNodeId, toNodeId: targetNodeId, ratio: dispatchRatio });
+      } else {
+        handleActionResult(dispatchArmy(gameState, selectedNodeId, targetNodeId, dispatchRatio), playMarch);
+      }
     } else if (dispatchMode === 'convoy') {
       handleActionResult(sendSupplyConvoy(gameState, selectedNodeId, targetNodeId), playMarch);
     }
@@ -207,26 +223,17 @@ export function App() {
   };
 
   const handleAttackFromNearest = (targetNodeId: string) => {
-    const owned = getFactionNodes(gameState, gameState.playerFactionId).filter(
-      (n) => totalTroops(n.garrison) >= 15,
-    );
-    if (owned.length === 0) {
+    const best = findBestAttackSource(gameState, targetNodeId, dispatchRatio);
+    if (!best) {
       showToast('Tidak ada wilayah dengan cukup pasukan untuk dikirim.');
       return;
     }
-
-    let bestNode = owned[0];
-    let bestSteps = Infinity;
-    for (const candidate of owned) {
-      const r = findShortestPath(gameState, candidate.id, targetNodeId);
-      if (r && r.path.length < bestSteps) {
-        bestSteps = r.path.length;
-        bestNode = candidate;
-      }
-    }
-
-    handleActionResult(dispatchArmy(gameState, bestNode.id, targetNodeId, dispatchRatio), playMarch);
+    setPendingBattle({ fromNodeId: best.fromNodeId, toNodeId: targetNodeId, ratio: dispatchRatio });
   };
+
+  const activeBattlePreview = pendingBattle
+    ? previewBattle(gameState, pendingBattle.fromNodeId, pendingBattle.toNodeId, pendingBattle.ratio)
+    : null;
 
   const latestNotif = gameState.notifications[0];
 
@@ -309,6 +316,7 @@ export function App() {
             state={gameState}
             selectedNodeId={selectedNodeId}
             dispatchMode={dispatchMode}
+            dispatchRatio={dispatchRatio}
             showSupplyOverlay={showSupplyOverlay}
             onSelectNode={(id) => {
               playClick();
@@ -372,8 +380,8 @@ export function App() {
             style={{
               position: 'absolute',
               top: viewMode === 'village' ? 76 : 12,
-              left: 14,
-              maxWidth: 420,
+              left: viewMode === 'village' ? 14 : 292,
+              maxWidth: viewMode === 'village' ? 420 : 380,
               padding: '8px 12px',
               borderRadius: 10,
               fontSize: 12,
@@ -417,10 +425,36 @@ export function App() {
             onSendDisasterRelief={(nid) =>
               handleActionResult(sendDisasterRelief(gameState, nid), playQuestClaim)
             }
+            onBuildBridge={(eid) => handleActionResult(buildBridge(gameState, eid), playUpgrade)}
+            onDestroyBridge={(eid) => handleActionResult(destroyBridge(gameState, eid), playClick)}
+            onBuildMountainPass={(nid) =>
+              handleActionResult(buildMountainPass(gameState, nid), playUpgrade)
+            }
             onOpenMusyawarah={() => setOpenModal('musyawarah')}
           />
         )}
       </main>
+
+      {/* Pre-battle Terrain Modifier Preview Modal */}
+      {activeBattlePreview && pendingBattle && (
+        <BattlePreviewModal
+          state={gameState}
+          preview={activeBattlePreview}
+          onCancel={() => setPendingBattle(null)}
+          onConfirm={() => {
+            handleActionResult(
+              dispatchArmy(
+                gameState,
+                pendingBattle.fromNodeId,
+                pendingBattle.toNodeId,
+                pendingBattle.ratio,
+              ),
+              playMarch,
+            );
+            setPendingBattle(null);
+          }}
+        />
+      )}
 
       {/* Modals */}
       {openModal === 'musyawarah' && (

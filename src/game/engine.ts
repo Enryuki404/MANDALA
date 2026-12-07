@@ -1,6 +1,19 @@
 import { FACTIONS, FACTIONS_BY_ID } from './factions';
 import { buildInitialNodes, buildMapEdges } from './mapData';
 import {
+  FLOOD_TIME_MULT,
+  RIVER_CROSSING_ATTACK_MULT,
+  RIVER_CROSSING_TIME_MULT,
+  SHIP_CAPACITY,
+  TERRAIN_DEFS,
+  getNodeProductionMultipliers,
+  getSeason,
+  getVillageTileType,
+  nodeEntryBlock,
+  nodeMoveMultiplier,
+  pctText,
+} from './terrain';
+import {
   ActiveDisaster,
   ArmyComposition,
   BuildingType,
@@ -196,13 +209,77 @@ export const VILLAGE_BUILDING_META: Record<
   },
 };
 
+export function getVillagePlacementIssue(
+  placed: PlacedVillageBuilding[],
+  type: VillageBuildingId,
+  gx: number,
+  gy: number,
+  size: 1 | 2,
+  ignoreUid?: string,
+): string | null {
+  if (gx < 0 || gy < 0 || gx + size > VILLAGE_GRID_COLS || gy + size > VILLAGE_GRID_ROWS) {
+    return 'Di luar batas wilayah desa.';
+  }
+  for (const b of placed) {
+    if (ignoreUid && b.uid === ignoreUid) continue;
+    const overlapX = gx < b.gx + b.size && gx + size > b.gx;
+    const overlapY = gy < b.gy + b.size && gy + size > b.gy;
+    if (overlapX && overlapY) {
+      return 'Petak bertumpukan dengan bangunan lain.';
+    }
+  }
+
+  let touchesWaterOrSand = false;
+  for (let dx = 0; dx < size; dx++) {
+    for (let dy = 0; dy < size; dy++) {
+      const cx = gx + dx;
+      const cy = gy + dy;
+      const tile = getVillageTileType(cx, cy);
+      if (tile === 'A') {
+        return 'Tidak dapat membangun di atas sungai / air.';
+      }
+      if (tile === 'T' && type !== 'sawah') {
+        return 'Terasering Subak hanya boleh untuk Sawah (+25% Beras).';
+      }
+      if (tile === 'H' && !['jati', 'benteng', 'tembok', 'jalan'].includes(type)) {
+        return 'Tepi Hutan hanya untuk Penggergajian, Menara, Tembok, atau Jalan.';
+      }
+      if (tile === 'S' && !['pelabuhan', 'pasar', 'benteng', 'tembok', 'jalan'].includes(type)) {
+        return 'Pasir Pesisir hanya untuk Dermaga, Pasar, Menara, Tembok, atau Jalan.';
+      }
+      if (tile === 'P' && type === 'pelabuhan') {
+        return 'Dermaga hanya boleh dibangun di Pasir Pesisir tepi air.';
+      }
+      if (tile === 'S') touchesWaterOrSand = true;
+      for (const [nx, ny] of [
+        [cx - 1, cy],
+        [cx + 1, cy],
+        [cx, cy - 1],
+        [cx, cy + 1],
+      ]) {
+        const nt = getVillageTileType(nx, ny);
+        if (nt === 'A' || nt === 'S') touchesWaterOrSand = true;
+      }
+    }
+  }
+
+  if (type === 'pelabuhan' && !touchesWaterOrSand) {
+    return 'Dermaga harus berada di tepi sungai/pantai.';
+  }
+  return null;
+}
+
 export function canPlaceOnVillageGrid(
   placed: PlacedVillageBuilding[],
   gx: number,
   gy: number,
   size: 1 | 2,
   ignoreUid?: string,
+  type?: VillageBuildingId,
 ): boolean {
+  if (type) {
+    return getVillagePlacementIssue(placed, type, gx, gy, size, ignoreUid) === null;
+  }
   if (gx < 0 || gy < 0 || gx + size > VILLAGE_GRID_COLS || gy + size > VILLAGE_GRID_ROWS) {
     return false;
   }
@@ -213,6 +290,66 @@ export function canPlaceOnVillageGrid(
     if (overlapX && overlapY) return false;
   }
   return true;
+}
+
+export interface VillageHarvestBreakdown {
+  basePerHour: number;
+  homeTerrainMult: number;
+  homeTerrainName: string;
+  homeTerrainIcon: string;
+  tileBonusMult: number;
+  tileBonusLabel: string | null;
+  synergyMult: number;
+  perHour: number;
+}
+
+export function getVillageHarvestBreakdown(
+  state: GameState,
+  bState: PlacedVillageBuilding,
+): VillageHarvestBreakdown {
+  const meta = VILLAGE_BUILDING_META[bState.type];
+  const homeNode = state.nodes[state.playerVillage.homeNodeId];
+  const homeDef = homeNode ? TERRAIN_DEFS[homeNode.terrain] : TERRAIN_DEFS.sawah;
+  const basePerHour = bState.level > 0 && meta.harvestResource ? meta.harvestPerHourPerLevel * bState.level : 0;
+
+  let homeTerrainMult = 1;
+  if (homeNode && meta.harvestResource) {
+    const mults = getNodeProductionMultipliers(homeNode);
+    homeTerrainMult = mults[meta.harvestResource] ?? 1;
+  }
+
+  let tileBonusMult = 1;
+  let tileBonusLabel: string | null = null;
+  let hasT = false;
+  let hasH = false;
+  for (let dx = 0; dx < bState.size; dx++) {
+    for (let dy = 0; dy < bState.size; dy++) {
+      const t = getVillageTileType(bState.gx + dx, bState.gy + dy);
+      if (t === 'T') hasT = true;
+      if (t === 'H') hasH = true;
+    }
+  }
+  if (bState.type === 'sawah' && hasT) {
+    tileBonusMult = 1.25;
+    tileBonusLabel = 'Terasering Subak (+25%)';
+  } else if (bState.type === 'jati' && hasH) {
+    tileBonusMult = 1.25;
+    tileBonusLabel = 'Tepi Hutan (+25%)';
+  }
+
+  const synergyMult = 1 + state.playerVillage.adjacencyBonusPct / 100;
+  const perHour = Math.round(basePerHour * homeTerrainMult * tileBonusMult * synergyMult * 10) / 10;
+
+  return {
+    basePerHour,
+    homeTerrainMult,
+    homeTerrainName: homeDef.name,
+    homeTerrainIcon: homeDef.icon,
+    tileBonusMult,
+    tileBonusLabel,
+    synergyMult,
+    perHour,
+  };
 }
 
 function centerDist(a: PlacedVillageBuilding, b: PlacedVillageBuilding): number {
@@ -451,18 +588,18 @@ export function createInitialState(playerFactionId: string): GameState {
   const playerDef = FACTIONS_BY_ID[playerFactionId];
   const starterPlaced: PlacedVillageBuilding[] = [
     { uid: 'vb_pendopo', type: 'pendopo', gx: 6, gy: 6, size: 2, level: 1, pendingHarvest: 0 },
-    { uid: 'vb_sawah_1', type: 'sawah', gx: 2, gy: 8, size: 2, level: 1, pendingHarvest: 24 },
+    { uid: 'vb_sawah_1', type: 'sawah', gx: 1, gy: 10, size: 2, level: 1, pendingHarvest: 24 },
     { uid: 'vb_lumbung_1', type: 'lumbung', gx: 9, gy: 5, size: 2, level: 1, pendingHarvest: 0 },
-    { uid: 'vb_jati_1', type: 'jati', gx: 2, gy: 3, size: 2, level: 1, pendingHarvest: 16 },
-    { uid: 'vb_barak_1', type: 'barak', gx: 9, gy: 8, size: 2, level: 1, pendingHarvest: 0 },
-    { uid: 'vb_pelabuhan_1', type: 'pelabuhan', gx: 11, gy: 11, size: 2, level: 1, pendingHarvest: 12 },
+    { uid: 'vb_jati_1', type: 'jati', gx: 1, gy: 1, size: 2, level: 1, pendingHarvest: 16 },
+    { uid: 'vb_barak_1', type: 'barak', gx: 8, gy: 8, size: 2, level: 1, pendingHarvest: 0 },
+    { uid: 'vb_pelabuhan_1', type: 'pelabuhan', gx: 11, gy: 10, size: 2, level: 1, pendingHarvest: 12 },
     { uid: 'vb_wall_1', type: 'tembok', gx: 5, gy: 5, size: 1, level: 1, pendingHarvest: 0 },
     { uid: 'vb_wall_2', type: 'tembok', gx: 6, gy: 5, size: 1, level: 1, pendingHarvest: 0 },
     { uid: 'vb_wall_3', type: 'tembok', gx: 7, gy: 5, size: 1, level: 1, pendingHarvest: 0 },
     { uid: 'vb_wall_4', type: 'tembok', gx: 8, gy: 5, size: 1, level: 1, pendingHarvest: 0 },
     { uid: 'vb_road_1', type: 'jalan', gx: 6, gy: 8, size: 1, level: 1, pendingHarvest: 0 },
     { uid: 'vb_road_2', type: 'jalan', gx: 7, gy: 8, size: 1, level: 1, pendingHarvest: 0 },
-    { uid: 'vb_road_3', type: 'jalan', gx: 8, gy: 8, size: 1, level: 1, pendingHarvest: 0 },
+    { uid: 'vb_road_3', type: 'jalan', gx: 7, gy: 9, size: 1, level: 1, pendingHarvest: 0 },
   ];
   const initialLayoutStats = computeVillageLayoutStats(starterPlaced);
 
@@ -737,6 +874,8 @@ export function recomputeSupplyAndRates(state: GameState): void {
         (n.isCapital || n.buildings.lumbung >= 1 || n.buildings.pelabuhan >= 1),
     );
 
+    // Weighted supply search: river routes carry 2x capacity (hop cost 0.5),
+    // sea routes only work port-to-port (both ends need Pelabuhan).
     const hopDist: Record<string, number> = {};
     const q: string[] = [];
     for (const h of hubs) {
@@ -745,12 +884,19 @@ export function recomputeSupplyAndRates(state: GameState): void {
     }
 
     while (q.length > 0) {
+      q.sort((x, y) => hopDist[x] - hopDist[y]);
       const curr = q.shift()!;
       for (const next of adj[curr] ?? []) {
         const targetNode = state.nodes[next.to];
         if (!targetNode.ownerFactionId || !allowedFactions.has(targetNode.ownerFactionId)) continue;
-        if (hopDist[next.to] === undefined || hopDist[curr] + 1 < hopDist[next.to]) {
-          hopDist[next.to] = hopDist[curr] + 1;
+        if (next.edge.type === 'laut') {
+          const fromNode = state.nodes[curr];
+          if (fromNode.buildings.pelabuhan < 1 || targetNode.buildings.pelabuhan < 1) continue;
+        }
+        const w = next.edge.type === 'sungai' ? 0.5 : 1;
+        const nd = hopDist[curr] + w;
+        if (hopDist[next.to] === undefined || nd < hopDist[next.to]) {
+          hopDist[next.to] = nd;
           q.push(next.to);
         }
       }
@@ -803,28 +949,41 @@ export function recomputeSupplyAndRates(state: GameState): void {
       const allDisasterMult =
         disaster && (disaster.type === 'gempa_bumi' || disaster.type === 'tsunami')
           ? 0.6
-          : disaster?.type === 'badai_laut'
-            ? 0.75
-            : 1;
+          : disaster?.type === 'kebakaran_rumput'
+            ? 0.65
+            : disaster?.type === 'badai_laut'
+              ? 0.75
+              : 1;
       const berasDisasterMult =
         disaster && (disaster.type === 'kemarau_panjang' || disaster.type === 'gunung_meletus')
           ? 0.45
-          : 1;
+          : disaster?.type === 'banjir_sungai'
+            ? 0.7
+            : 1;
       const mult = supplyMult * consolMult * allDisasterMult;
+      const tMult = getNodeProductionMultipliers(node);
 
       const sawahBonus = 1 + node.buildings.sawah * 0.22;
       const portBonus = 1 + node.buildings.pelabuhan * 0.18;
 
       rates.beras +=
-        (node.baseProduction.beras ?? 0) * sawahBonus * def.modifiers.berasProd * mult * berasDisasterMult;
-      rates.kayu += (node.baseProduction.kayu ?? 0) * def.modifiers.kayuProd * mult;
-      rates.besi += (node.baseProduction.besi ?? 0) * def.modifiers.besiProd * mult;
-      rates.garam += (node.baseProduction.garam ?? 0) * portBonus * def.modifiers.garamProd * mult;
-      rates.rempah += (node.baseProduction.rempah ?? 0) * def.modifiers.rempahProd * mult;
+        (node.baseProduction.beras ?? 0) *
+        sawahBonus *
+        def.modifiers.berasProd *
+        mult *
+        berasDisasterMult *
+        tMult.beras;
+      rates.kayu += (node.baseProduction.kayu ?? 0) * def.modifiers.kayuProd * mult * tMult.kayu;
+      rates.besi += (node.baseProduction.besi ?? 0) * def.modifiers.besiProd * mult * tMult.besi;
+      rates.garam +=
+        (node.baseProduction.garam ?? 0) * portBonus * def.modifiers.garamProd * mult * tMult.garam;
+      rates.rempah +=
+        (node.baseProduction.rempah ?? 0) * def.modifiers.rempahProd * mult * tMult.rempah;
       rates.emas +=
         ((node.baseProduction.emas ?? 0) * portBonus + (node.isCapital ? faction.taxRate * 2 : 0)) *
         def.modifiers.emasProd *
-        mult;
+        mult *
+        tMult.emas;
 
       // Troop upkeep in beras
       const count = totalTroops(node.garrison);
@@ -871,33 +1030,322 @@ export function recomputeSupplyAndRates(state: GameState): void {
   }
 }
 
-function getEdgeSpeedFactor(state: GameState, edge: MapEdge, factionId: string, movingFromId: string): number {
-  const def = FACTIONS_BY_ID[factionId];
-  const fromNode = state.nodes[movingFromId];
-  const toId = edge.from === movingFromId ? edge.to : edge.from;
-  const toNode = state.nodes[toId];
-
-  if (edge.type === 'darat') {
-    return 95 * (def ? (def.modifiers.landCombat > 1.1 ? 1.1 : 1) : 1);
-  }
-  if (edge.type === 'sungai') {
-    return 115 * (def ? Math.max(1, def.modifiers.seaSpeed * 0.95) : 1);
-  }
-
-  // Laut edge affected by Angin Muson and active sea disasters (tsunami / badai laut)
+function seaMusonFactor(state: GameState, fromNode: MapNode, toNode: MapNode): number {
   const dx = toNode.x - fromNode.x;
-  let musonFactor = 1.0;
-  if (state.muson === 'barat') {
-    musonFactor = dx >= 0 ? 1.35 : 0.75;
-  } else {
-    musonFactor = dx <= 0 ? 1.35 : 0.75;
+  if (state.muson === 'barat') return dx >= 0 ? 1.35 : 0.75;
+  return dx <= 0 ? 1.35 : 0.75;
+}
+
+function isNodeFlooded(state: GameState, nodeId: string): boolean {
+  return state.activeDisasters.some((d) => d.type === 'banjir_sungai' && d.nodeId === nodeId);
+}
+
+export interface EdgeTravel {
+  hours: number;
+  blocked?: string;
+  notes: string[];
+  /** 1 = baseline speed for this edge type, <1 slower, >1 faster. */
+  speedFactor: number;
+}
+
+export function riverCrossingPenaltyApplies(state: GameState, edge: MapEdge): boolean {
+  if (!edge.riverCrossing || edge.bridge) return false;
+  const a = state.nodes[edge.from];
+  const b = state.nodes[edge.to];
+  return (a?.buildings.pelabuhan ?? 0) < 1 && (b?.buildings.pelabuhan ?? 0) < 1;
+}
+
+/** Travel time of one edge for a given army composition, fully terrain-aware. */
+export function edgeTravelHours(
+  state: GameState,
+  edge: MapEdge,
+  fromId: string,
+  troops: ArmyComposition,
+  factionId: string,
+): EdgeTravel {
+  const def = FACTIONS_BY_ID[factionId];
+  const toId = edge.from === fromId ? edge.to : edge.from;
+  const a = state.nodes[fromId];
+  const b = state.nodes[toId];
+  const notes: string[] = [];
+  if (!a || !b) return { hours: Infinity, blocked: 'Jalur tidak dikenal', notes, speedFactor: 0 };
+
+  const entryBlock = nodeEntryBlock(b, troops);
+  if (entryBlock) return { hours: Infinity, blocked: entryBlock, notes, speedFactor: 0 };
+
+  const landCount = troops.infanteri + troops.pemanah + troops.kavaleri + troops.meriam;
+
+  if (edge.type === 'laut') {
+    if (troops.armada <= 0) {
+      return {
+        hours: Infinity,
+        blocked: 'Laut hanya bisa dilalui armada Jung/perahu — butuh Kapal Jung',
+        notes,
+        speedFactor: 0,
+      };
+    }
+    const needShips = Math.ceil(landCount / SHIP_CAPACITY);
+    if (troops.armada < needShips) {
+      return {
+        hours: Infinity,
+        blocked: `Kapasitas kapal kurang: butuh ${needShips} Kapal Jung (tersedia ${troops.armada})`,
+        notes,
+        speedFactor: 0,
+      };
+    }
+    const muson = seaMusonFactor(state, a, b);
+    const seaDisaster = state.activeDisasters.some(
+      (d) =>
+        (d.type === 'tsunami' || d.type === 'badai_laut') &&
+        (d.nodeId === edge.from || d.nodeId === edge.to),
+    );
+    const speed = 105 * (def ? def.modifiers.seaSpeed : 1) * muson * (seaDisaster ? 0.5 : 1);
+    notes.push(muson > 1 ? 'Angin Muson mendorong +35%' : 'Melawan Angin Muson -25%');
+    if (seaDisaster) notes.push('Badai/tsunami -50%');
+    const hours = edge.distance / speed;
+    return { hours, notes, speedFactor: speed / 105 };
   }
-  const hasSeaDisaster = state.activeDisasters.some(
-    (d) =>
-      (d.type === 'tsunami' || d.type === 'badai_laut') &&
-      (d.nodeId === edge.from || d.nodeId === edge.to),
+
+  if (edge.type === 'sungai') {
+    const flooded = isNodeFlooded(state, a.id) || isNodeFlooded(state, b.id);
+    const speed = 115 * (def ? Math.max(1, def.modifiers.seaSpeed * 0.95) : 1);
+    let hours = edge.distance / speed;
+    notes.push('Perahu sungai (supply 2x)');
+    if (flooded) {
+      hours *= FLOOD_TIME_MULT;
+      notes.push(`Banjir musiman x${FLOOD_TIME_MULT}`);
+    }
+    return { hours, notes, speedFactor: edge.distance / 115 / hours };
+  }
+
+  // darat: half the distance in each tile's terrain
+  const landMult = def && def.modifiers.landCombat > 1.1 ? 1.1 : 1;
+  const mA = nodeMoveMultiplier(a, troops);
+  const mB = nodeMoveMultiplier(b, troops);
+  let hours = edge.distance / 2 / (95 * landMult * mA) + edge.distance / 2 / (95 * landMult * mB);
+  const tA = TERRAIN_DEFS[a.terrain];
+  const tB = TERRAIN_DEFS[b.terrain];
+  if (mA !== 1) notes.push(`${tA.icon} ${tA.name}${a.terrain === 'pegunungan' && a.mountainPass ? ' (celah)' : ''} ${pctText(mA)}`);
+  if (mB !== 1 && (b.terrain !== a.terrain || mB !== mA)) {
+    notes.push(`${tB.icon} ${tB.name}${b.terrain === 'pegunungan' && b.mountainPass ? ' (celah)' : ''} ${pctText(mB)}`);
+  }
+  if (edge.riverCrossing) {
+    if (riverCrossingPenaltyApplies(state, edge)) {
+      hours *= RIVER_CROSSING_TIME_MULT;
+      notes.push(`Menyeberang sungai tanpa jembatan x${RIVER_CROSSING_TIME_MULT}`);
+    } else {
+      notes.push(edge.bridge ? 'Lewat jembatan 🌉' : 'Menyeberang via dermaga');
+    }
+    if (isNodeFlooded(state, a.id) || isNodeFlooded(state, b.id)) {
+      hours *= FLOOD_TIME_MULT;
+      notes.push(`Banjir musiman x${FLOOD_TIME_MULT}`);
+    }
+  }
+  return { hours, notes, speedFactor: edge.distance / 95 / hours };
+}
+
+export interface RouteSegment {
+  from: string;
+  to: string;
+  edgeId: string;
+  type: MapEdge['type'];
+  hours: number;
+  speedFactor: number;
+  notes: string[];
+}
+
+export interface RoutePlan {
+  path: string[];
+  segments: RouteSegment[];
+  totalHours: number;
+}
+
+/** Fastest route (by terrain-aware travel time) for a given army composition. */
+export function planRoute(
+  state: GameState,
+  fromId: string,
+  toId: string,
+  troops: ArmyComposition,
+  factionId: string,
+): RoutePlan | { blockedReason: string } {
+  if (fromId === toId) return { blockedReason: 'Tujuan harus berbeda.' };
+  const adj = buildAdjacency(state.edges);
+  const dist: Record<string, number> = { [fromId]: 0 };
+  const prev: Record<string, { nodeId: string; edge: MapEdge; travel: EdgeTravel } | null> = {
+    [fromId]: null,
+  };
+  const visited = new Set<string>();
+  const queue: string[] = [fromId];
+  const blockedIntoTarget: string[] = [];
+  const blockedAny: string[] = [];
+
+  while (queue.length > 0) {
+    queue.sort((x, y) => (dist[x] ?? Infinity) - (dist[y] ?? Infinity));
+    const curr = queue.shift()!;
+    if (visited.has(curr)) continue;
+    visited.add(curr);
+    if (curr === toId) break;
+
+    for (const next of adj[curr] ?? []) {
+      if (visited.has(next.to)) continue;
+      const travel = edgeTravelHours(state, next.edge, curr, troops, factionId);
+      if (travel.blocked) {
+        if (next.to === toId) blockedIntoTarget.push(travel.blocked);
+        else blockedAny.push(travel.blocked);
+        continue;
+      }
+      const alt = (dist[curr] ?? Infinity) + travel.hours;
+      if (alt < (dist[next.to] ?? Infinity)) {
+        dist[next.to] = alt;
+        prev[next.to] = { nodeId: curr, edge: next.edge, travel };
+        queue.push(next.to);
+      }
+    }
+  }
+
+  if (!prev[toId]) {
+    return {
+      blockedReason:
+        blockedIntoTarget[0] ?? blockedAny[0] ?? 'Tidak ada jalur menuju wilayah tujuan.',
+    };
+  }
+
+  const path: string[] = [];
+  const segments: RouteSegment[] = [];
+  let cursor: string | null = toId;
+  while (cursor) {
+    path.unshift(cursor);
+    const p: { nodeId: string; edge: MapEdge; travel: EdgeTravel } | null = prev[cursor] ?? null;
+    if (p) {
+      segments.unshift({
+        from: p.nodeId,
+        to: cursor,
+        edgeId: p.edge.id,
+        type: p.edge.type,
+        hours: p.travel.hours,
+        speedFactor: p.travel.speedFactor,
+        notes: p.travel.notes,
+      });
+    }
+    cursor = p ? p.nodeId : null;
+  }
+  return {
+    path,
+    segments,
+    totalHours: segments.reduce((s, seg) => s + seg.hours, 0),
+  };
+}
+
+export function isRoutePlan(r: RoutePlan | { blockedReason: string }): r is RoutePlan {
+  return (r as RoutePlan).path !== undefined;
+}
+
+export interface BattleModLine {
+  side: 'attacker' | 'defender';
+  label: string;
+  pct: number;
+  terrain: boolean;
+}
+
+export interface BattleTerrainContext {
+  attClass: Record<UnitType, number>;
+  defClass: Record<UnitType, number>;
+  attGlobal: number;
+  defGlobal: number;
+  lines: BattleModLine[];
+}
+
+/** Terrain modifiers for both sides of a battle on targetNode (last edge = the approach). */
+export function getBattleTerrainContext(
+  state: GameState,
+  targetNode: MapNode,
+  lastEdge: MapEdge | null,
+  attackerTroops: ArmyComposition,
+  defenderTroops: ArmyComposition,
+): BattleTerrainContext {
+  const ones = (): Record<UnitType, number> => ({
+    infanteri: 1,
+    pemanah: 1,
+    kavaleri: 1,
+    meriam: 1,
+    armada: 1,
+  });
+  const ctx: BattleTerrainContext = {
+    attClass: ones(),
+    defClass: ones(),
+    attGlobal: 1,
+    defGlobal: 1,
+    lines: [],
+  };
+  const t = TERRAIN_DEFS[targetNode.terrain];
+
+  for (const [cls, mult] of Object.entries(t.combatClass) as [UnitType, number][]) {
+    ctx.attClass[cls] = mult;
+    ctx.defClass[cls] = mult;
+    const label = `${t.icon} ${t.combatClassLabel[cls] ?? cls}`;
+    if ((attackerTroops[cls] ?? 0) > 0) {
+      ctx.lines.push({ side: 'attacker', label, pct: Math.round((mult - 1) * 100), terrain: true });
+    }
+    if ((defenderTroops[cls] ?? 0) > 0) {
+      ctx.lines.push({ side: 'defender', label, pct: Math.round((mult - 1) * 100), terrain: true });
+    }
+  }
+
+  if (t.defense !== 1) {
+    ctx.defGlobal *= t.defense;
+    ctx.lines.push({
+      side: 'defender',
+      label: `${t.icon} Pertahanan medan ${t.name}`,
+      pct: Math.round((t.defense - 1) * 100),
+      terrain: true,
+    });
+  }
+
+  if (t.attackerPenalty !== 1) {
+    ctx.attGlobal *= t.attackerPenalty;
+    ctx.lines.push({
+      side: 'attacker',
+      label: `${t.icon} ${t.attackerPenaltyLabel ?? t.name}`,
+      pct: Math.round((t.attackerPenalty - 1) * 100),
+      terrain: true,
+    });
+  }
+
+  if (lastEdge && riverCrossingPenaltyApplies(state, lastEdge)) {
+    ctx.attGlobal *= RIVER_CROSSING_ATTACK_MULT;
+    ctx.lines.push({
+      side: 'attacker',
+      label: '🏞️ Menyeberang sungai tanpa jembatan',
+      pct: Math.round((RIVER_CROSSING_ATTACK_MULT - 1) * 100),
+      terrain: true,
+    });
+  }
+
+  return ctx;
+}
+
+export function computeArmyPowerTerrain(
+  comp: ArmyComposition,
+  factionId: string | null,
+  classMult: Record<UnitType, number>,
+): number {
+  const f = factionId ? FACTIONS_BY_ID[factionId] : undefined;
+  const landMult = f ? f.modifiers.landCombat : 1;
+  const siegeMult = f ? f.modifiers.siegePower : 1;
+  const seaMult = f ? f.modifiers.seaSpeed : 1;
+  return (
+    comp.infanteri * UNIT_POWER.infanteri * landMult * classMult.infanteri +
+    comp.pemanah * UNIT_POWER.pemanah * landMult * classMult.pemanah +
+    comp.kavaleri * UNIT_POWER.kavaleri * landMult * classMult.kavaleri +
+    comp.meriam * UNIT_POWER.meriam * siegeMult * classMult.meriam +
+    comp.armada * UNIT_POWER.armada * seaMult * classMult.armada
   );
-  return 105 * (def ? def.modifiers.seaSpeed : 1) * musonFactor * (hasSeaDisaster ? 0.5 : 1);
+}
+
+function findEdgeBetween(state: GameState, a: string, b: string): MapEdge | null {
+  return (
+    state.edges.find((e) => (e.from === a && e.to === b) || (e.from === b && e.to === a)) ?? null
+  );
 }
 
 function applyAttrition(comp: ArmyComposition, ratio: number): void {
@@ -972,7 +1420,14 @@ function resolveArrival(state: GameState, force: MovingForce): void {
     }
   }
 
-  let attPower = computeArmyPower(force.troops, force.factionId, true);
+  const lastEdge =
+    force.path.length >= 2
+      ? findEdgeBetween(state, force.path[force.path.length - 2], force.path[force.path.length - 1])
+      : null;
+  const terrainCtx = getBattleTerrainContext(state, target, lastEdge, force.troops, target.garrison);
+
+  let attPower = computeArmyPowerTerrain(force.troops, force.factionId, terrainCtx.attClass);
+  attPower *= terrainCtx.attGlobal;
   if (force.supplyStatus === 'terancam') attPower *= 0.85;
   if (force.supplyStatus === 'terputus') attPower *= 0.6;
   attPower *= Math.max(0.4, force.morale / 100);
@@ -980,7 +1435,8 @@ function resolveArrival(state: GameState, force: MovingForce): void {
     attPower *= 1 + attackerDef.commander.combatBonus;
   }
 
-  let defPower = computeArmyPower(target.garrison, defenderId, true);
+  let defPower = computeArmyPowerTerrain(target.garrison, defenderId, terrainCtx.defClass);
+  defPower *= terrainCtx.defGlobal;
   const fortBonus = 1 + target.buildings.benteng * 0.25 + (target.isCapital ? 0.2 : 0);
   const defMod = defenderDef ? defenderDef.modifiers.defenseBonus : 1;
   const defSupplyMult =
@@ -1246,19 +1702,37 @@ function runAiStep(state: GameState, deltaHours: number): void {
       spendResources(f.resources, { beras: 100, kayu: 35, emas: 45 });
     }
 
-    // 3. Occasionally expand to adjacent neutral node if strong enough
+    // 3. Occasionally expand to adjacent neutral node if strong enough (terrain-aware)
     const adj = buildAdjacency(state.edges);
     if (totalTroops(cap.garrison) >= 140 && state.movingForces.filter((m) => m.factionId === f.id).length < 2) {
+      let launched = false;
       for (const n of myNodes) {
-        const neutralNb = (adj[n.id] ?? []).find((nb) => state.nodes[nb.to].ownerFactionId === null);
-        if (neutralNb && totalTroops(n.garrison) >= 95) {
+        if (launched) break;
+        if (totalTroops(n.garrison) < 95) continue;
+        for (const nb of adj[n.id] ?? []) {
+          const targetNode = state.nodes[nb.to];
+          if (targetNode.ownerFactionId !== null) continue;
           const sendTroops: ArmyComposition = {
             infanteri: Math.floor(n.garrison.infanteri * 0.55),
             pemanah: Math.floor(n.garrison.pemanah * 0.5),
-            kavaleri: Math.floor(n.garrison.kavaleri * 0.5),
+            kavaleri: targetNode.terrain === 'rawa' ? 0 : Math.floor(n.garrison.kavaleri * 0.5),
             meriam: 0,
             armada: Math.floor(n.garrison.armada * 0.5),
           };
+          if (nb.edge.type === 'laut') {
+            const cap10 = sendTroops.armada * SHIP_CAPACITY;
+            const land = sendTroops.infanteri + sendTroops.pemanah + sendTroops.kavaleri;
+            if (land > cap10 && land > 0) {
+              const k = cap10 / land;
+              sendTroops.infanteri = Math.floor(sendTroops.infanteri * k);
+              sendTroops.pemanah = Math.floor(sendTroops.pemanah * k);
+              sendTroops.kavaleri = Math.floor(sendTroops.kavaleri * k);
+            }
+          }
+          if (totalTroops(sendTroops) < 25) continue;
+          const travel = edgeTravelHours(state, nb.edge, n.id, sendTroops, f.id);
+          if (travel.blocked) continue;
+
           n.garrison.infanteri -= sendTroops.infanteri;
           n.garrison.pemanah -= sendTroops.pemanah;
           n.garrison.kavaleri -= sendTroops.kavaleri;
@@ -1269,8 +1743,8 @@ function runAiStep(state: GameState, deltaHours: number): void {
             factionId: f.id,
             commanderId: FACTIONS_BY_ID[f.id].commander.id,
             fromNodeId: n.id,
-            toNodeId: neutralNb.to,
-            path: [n.id, neutralNb.to],
+            toNodeId: nb.to,
+            path: [n.id, nb.to],
             currentSegmentIndex: 0,
             segmentProgress: 0,
             troops: sendTroops,
@@ -1279,9 +1753,19 @@ function runAiStep(state: GameState, deltaHours: number): void {
             supplyStatus: n.supplyStatus,
             mission: 'attack',
           });
+          launched = true;
           break;
         }
       }
+    }
+
+    // 3b. Build a harbour on cut-off coastal holdings so sea supply can reach them
+    const cutOffCoast = myNodes.find(
+      (n) => n.coastal && n.buildings.pelabuhan < 1 && n.supplyStatus === 'terputus',
+    );
+    if (cutOffCoast && canAfford(f.resources, BUILDING_COSTS.pelabuhan)) {
+      spendResources(f.resources, BUILDING_COSTS.pelabuhan);
+      cutOffCoast.buildings.pelabuhan = 1;
     }
 
     // 4. Advance AI tier automatically when ready
@@ -1290,6 +1774,47 @@ function runAiStep(state: GameState, deltaHours: number): void {
       spendResources(f.resources, req.cost);
       f.tier = req.next;
     }
+  }
+}
+
+function spawnSeasonalHazard(
+  state: GameState,
+  type: 'kebakaran_rumput' | 'banjir_sungai',
+  target: MapNode,
+): void {
+  const severity: 1 | 2 | 3 = Math.random() < 0.15 ? 3 : Math.random() < 0.5 ? 2 : 1;
+  const place = target.name.split(' (')[0];
+  let name: string;
+  let hours: number;
+  let summary: string;
+  if (type === 'kebakaran_rumput') {
+    name = `Kebakaran Padang Savana ${place}`;
+    hours = Math.round(8 + Math.random() * 6);
+    summary =
+      'Musim Kemarau membakar rumput savana: produksi -35%, garnisun -6%, moral -10 selama api menyala.';
+    applyAttrition(target.garrison, 0.06);
+    target.morale = Math.max(25, target.morale - 10);
+  } else {
+    name = `Banjir Musiman ${place}`;
+    hours = Math.round(10 + Math.random() * 8);
+    summary = `Sungai meluap di Musim Hujan: penyeberangan & perahu sungai x${FLOOD_TIME_MULT} lebih lama, Beras -30%.`;
+  }
+  state.activeDisasters.push({
+    id: nextId('disaster'),
+    type,
+    name,
+    nodeId: target.id,
+    region: target.region,
+    hoursLeft: hours,
+    totalHours: hours,
+    severity,
+    summary,
+    reliefApplied: false,
+  });
+  const ownerName = target.ownerFactionId ? FACTIONS_BY_ID[target.ownerFactionId]?.name : 'Wilayah Netral';
+  addPrasasti(state, 'bencana', `${name} melanda ${target.name} (${ownerName}) selama ~${hours} jam.`);
+  if (target.ownerFactionId === state.playerFactionId) {
+    addNotification(state, `BENCANA MUSIMAN: ${name}!`, 'danger');
   }
 }
 
@@ -1535,15 +2060,55 @@ export function tickWorld(rawState: GameState, deltaGameMinutes: number): GameSt
       if (node.morale < 45 && totalTroops(node.garrison) > 25) {
         applyAttrition(node.garrison, Math.min(0.2, 0.04 * deltaHours));
       }
+      // Hutan Hujan: unsupplied troops catch jungle disease
+      if (node.terrain === 'hutan_hujan' && totalTroops(node.garrison) > 10) {
+        applyAttrition(node.garrison, Math.min(0.2, 0.02 * deltaHours));
+      }
     } else if (owner.resources.beras <= 0) {
       node.morale = Math.max(10, node.morale - 4 * deltaHours);
       applyAttrition(node.garrison, Math.min(0.25, 0.05 * deltaHours));
     } else {
       node.morale = Math.min(100, node.morale + 1.2 * deltaHours);
     }
+
+    // Rawa: foreign garrisons camping > 24 game hours fall sick
+    const foreignCamp =
+      node.terrain === 'rawa' &&
+      node.ownerFactionId !== node.originalFactionId &&
+      totalTroops(node.garrison) > 0;
+    if (foreignCamp) {
+      node.encampHours = (node.encampHours ?? 0) + deltaHours;
+      if (node.encampHours > 24 && totalTroops(node.garrison) > 10) {
+        applyAttrition(node.garrison, Math.min(0.2, 0.015 * deltaHours));
+        node.morale = Math.max(15, node.morale - 1 * deltaHours);
+      }
+    } else {
+      node.encampHours = 0;
+    }
   }
 
-  // Move armies & convoys
+  // Seasonal terrain hazards: grass fires (Kemarau) on Savana, floods (Hujan) on riversides
+  const season = getSeason(state);
+  const seasonalActive = state.activeDisasters.filter(
+    (d) => d.type === 'kebakaran_rumput' || d.type === 'banjir_sungai',
+  ).length;
+  if (seasonalActive < 2) {
+    const hazardType = season === 'kemarau' ? 'kebakaran_rumput' : 'banjir_sungai';
+    const ratePerHour = season === 'kemarau' ? 0.006 : 0.005;
+    const candidates = Object.values(state.nodes).filter(
+      (n) =>
+        (season === 'kemarau' ? n.terrain === 'savana' : n.riverside) &&
+        !state.activeDisasters.some((d) => d.nodeId === n.id),
+    );
+    for (const n of candidates) {
+      if (Math.random() < ratePerHour * deltaHours) {
+        spawnSeasonalHazard(state, hazardType, n);
+        break;
+      }
+    }
+  }
+
+  // Move armies & convoys (time-based, terrain-aware per segment)
   const completedIds = new Set<string>();
   for (const force of state.movingForces) {
     if (force.currentSegmentIndex >= force.path.length - 1) {
@@ -1561,12 +2126,16 @@ export function tickWorld(rawState: GameState, deltaGameMinutes: number): GameSt
       continue;
     }
 
-    const pxPerHour = getEdgeSpeedFactor(state, edge, force.factionId, currId);
-    const segAdvance = (pxPerHour * deltaHours) / Math.max(20, edge.distance);
-    force.segmentProgress += segAdvance;
+    const travel = edgeTravelHours(state, edge, currId, force.troops, force.factionId);
+    const segHours = Number.isFinite(travel.hours) ? Math.max(0.05, travel.hours) : 9999;
+    force.segmentProgress += deltaHours / segHours;
 
     if (force.supplyStatus === 'terputus') {
       force.morale = Math.max(25, force.morale - 3 * deltaHours);
+      const here = state.nodes[currId];
+      if (here?.terrain === 'hutan_hujan') {
+        applyAttrition(force.troops, Math.min(0.2, 0.02 * deltaHours));
+      }
     }
 
     while (force.segmentProgress >= 1 && force.currentSegmentIndex < force.path.length - 1) {
@@ -1622,13 +2191,12 @@ export function tickWorld(rawState: GameState, deltaGameMinutes: number): GameSt
   // Lightweight AI step
   runAiStep(state, deltaHours);
 
-  // Player village harvest buildup & role rank sync
-  const layoutMult = 1 + state.playerVillage.adjacencyBonusPct / 100;
+  // Player village harvest buildup & role rank sync (layout synergy x home terrain x local tile)
   for (const bState of state.playerVillage.placedBuildings) {
     const meta = VILLAGE_BUILDING_META[bState.type];
     if (bState.level > 0 && meta.harvestResource) {
       const cap = bState.level * 120;
-      const gain = bState.level * meta.harvestPerHourPerLevel * layoutMult * deltaHours;
+      const gain = getVillageHarvestBreakdown(state, bState).perHour * deltaHours;
       bState.pendingHarvest = Math.min(cap, bState.pendingHarvest + gain);
     }
   }
@@ -1697,6 +2265,12 @@ export function upgradeNodeBuilding(
   if (node.buildings[building] >= 5) {
     return { state: rawState, error: 'Level bangunan sudah maksimal (Lv. 5).' };
   }
+  if (building === 'pelabuhan' && !node.coastal) {
+    return {
+      state: rawState,
+      error: `${node.name} bukan wilayah pesisir — Pelabuhan hanya bisa dibangun di daerah yang punya jalur laut.`,
+    };
+  }
 
   const baseCost = BUILDING_COSTS[building];
   const levelMult = 1 + node.buildings[building] * 0.45;
@@ -1753,14 +2327,15 @@ export function recruitTroops(
 
   const def = FACTIONS_BY_ID[rawState.playerFactionId];
   const unitCost = UNIT_COSTS[unitType];
+  const terrainCostMult = TERRAIN_DEFS[node.terrain].recruitCost[unitType] ?? 1;
   const totalCost: Partial<ResourcePool> = {};
   for (const [k, v] of Object.entries(unitCost)) {
     if (!v) continue;
-    let c = v * amount;
+    let c = v * amount * terrainCostMult;
     if (unitType === 'armada' && k === 'kayu') {
-      c = Math.round(c * def.modifiers.shipCostMult);
+      c = c * def.modifiers.shipCostMult;
     }
-    totalCost[k as keyof ResourcePool] = c;
+    totalCost[k as keyof ResourcePool] = Math.round(c);
   }
 
   const faction = rawState.factions[rawState.playerFactionId];
@@ -1826,19 +2401,15 @@ export function dispatchArmy(
     };
   }
 
-  const route = findShortestPath(rawState, fromNodeId, toNodeId);
-  if (!route) return { state: rawState, error: 'Tidak ada jalur ke wilayah tujuan.' };
-
-  const send: ArmyComposition = {
-    infanteri: Math.floor(fromNode.garrison.infanteri * ratio),
-    pemanah: Math.floor(fromNode.garrison.pemanah * ratio),
-    kavaleri: Math.floor(fromNode.garrison.kavaleri * ratio),
-    meriam: Math.floor(fromNode.garrison.meriam * ratio),
-    armada: Math.floor(fromNode.garrison.armada * ratio),
-  };
+  const send = computeSendComposition(fromNode, ratio);
 
   if (totalTroops(send) < 10) {
     return { state: rawState, error: 'Garnisun terlalu sedikit untuk diberangkatkan.' };
+  }
+
+  const route = planRoute(rawState, fromNodeId, toNodeId, send, rawState.playerFactionId);
+  if (!isRoutePlan(route)) {
+    return { state: rawState, error: `Rute terhalang medan: ${route.blockedReason}` };
   }
 
   const isFriendly = toNode.ownerFactionId === rawState.playerFactionId;
@@ -1881,10 +2452,31 @@ export function dispatchArmy(
   recomputeSupplyAndRates(state);
   addNotification(
     state,
-    `${totalTroops(send)} pasukan berangkat dari ${fromNode.name} menuju ${toNode.name}.`,
+    `${totalTroops(send)} pasukan berangkat dari ${fromNode.name} menuju ${toNode.name} (ETA ~${route.totalHours.toFixed(1)} jam).`,
     'info',
   );
   return { state };
+}
+
+export const CONVOY_TROOPS: ArmyComposition = {
+  infanteri: 12,
+  pemanah: 6,
+  kavaleri: 0,
+  meriam: 0,
+  armada: 4,
+};
+
+/** Share of a route's distance that travels by river (for 2x river supply capacity). */
+export function riverShareOfRoute(state: GameState, route: RoutePlan): number {
+  let total = 0;
+  let river = 0;
+  for (const seg of route.segments) {
+    const e = state.edges.find((x) => x.id === seg.edgeId);
+    if (!e) continue;
+    total += e.distance;
+    if (e.type === 'sungai') river += e.distance;
+  }
+  return total > 0 ? river / total : 0;
 }
 
 export function sendSupplyConvoy(
@@ -1905,8 +2497,12 @@ export function sendSupplyConvoy(
     return { state: rawState, error: 'Butuh 80 Beras & 20 Garam untuk mengirim konvoi.' };
   }
 
-  const route = findShortestPath(rawState, fromNodeId, toNodeId);
-  if (!route) return { state: rawState, error: 'Tidak ada rute jalur konvoi.' };
+  const route = planRoute(rawState, fromNodeId, toNodeId, CONVOY_TROOPS, rawState.playerFactionId);
+  if (!isRoutePlan(route)) {
+    return { state: rawState, error: `Rute konvoi terhalang: ${route.blockedReason}` };
+  }
+  const riverShare = riverShareOfRoute(rawState, route);
+  const cargoMult = riverShare >= 0.5 ? 2 : 1;
 
   const state = {
     ...rawState,
@@ -1930,8 +2526,8 @@ export function sendSupplyConvoy(
         path: route.path,
         currentSegmentIndex: 0,
         segmentProgress: 0,
-        troops: { infanteri: 12, pemanah: 6, kavaleri: 0, meriam: 0, armada: 4 },
-        cargo: { beras: 80, garam: 20 },
+        troops: { ...CONVOY_TROOPS },
+        cargo: { beras: 80 * cargoMult, garam: 20 * cargoMult },
         morale: 95,
         supplyStatus: fromNode.supplyStatus,
         mission: 'convoy' as const,
@@ -1939,7 +2535,13 @@ export function sendSupplyConvoy(
     ],
   };
   spendResources(state.factions[rawState.playerFactionId].resources, cost);
-  addNotification(state, `Konvoi logistik dikirim menuju ${toNode.name} (+25 poin kontribusi).`, 'success');
+  addNotification(
+    state,
+    cargoMult > 1
+      ? `Konvoi lewat jalur sungai menuju ${toNode.name}: muatan 2x (${80 * cargoMult} Beras, ${20 * cargoMult} Garam), ETA ~${route.totalHours.toFixed(1)} jam.`
+      : `Konvoi logistik dikirim menuju ${toNode.name} (ETA ~${route.totalHours.toFixed(1)} jam, +25 poin kontribusi).`,
+    'success',
+  );
   return { state };
 }
 
@@ -2338,8 +2940,9 @@ export function placeVillageBuilding(
     };
   }
 
-  if (!canPlaceOnVillageGrid(placed, gx, gy, meta.size)) {
-    return { state: rawState, error: 'Petak tanah tidak cukup luas atau bertumpukan dengan bangunan lain.' };
+  const issue = getVillagePlacementIssue(placed, type, gx, gy, meta.size);
+  if (issue) {
+    return { state: rawState, error: issue };
   }
 
   const faction = rawState.factions[rawState.playerFactionId];
@@ -2403,8 +3006,9 @@ export function moveVillageBuilding(
   const target = placed.find((b) => b.uid === uid);
   if (!target) return { state: rawState, error: 'Bangunan tidak ditemukan.' };
 
-  if (!canPlaceOnVillageGrid(placed, gx, gy, target.size, uid)) {
-    return { state: rawState, error: 'Petak tujuan terhalang bangunan lain.' };
+  const moveIssue = getVillagePlacementIssue(placed, target.type, gx, gy, target.size, uid);
+  if (moveIssue) {
+    return { state: rawState, error: moveIssue };
   }
 
   const newPlaced = placed.map((b) => (b.uid === uid ? { ...b, gx, gy } : { ...b }));
@@ -2759,58 +3363,270 @@ export function tradeMarketResource(
   return { state };
 }
 
-export function estimateBattleOdds(
+export function computeSendComposition(node: MapNode, ratio: number): ArmyComposition {
+  return {
+    infanteri: Math.floor(node.garrison.infanteri * ratio),
+    pemanah: Math.floor(node.garrison.pemanah * ratio),
+    kavaleri: Math.floor(node.garrison.kavaleri * ratio),
+    meriam: Math.floor(node.garrison.meriam * ratio),
+    armada: Math.floor(node.garrison.armada * ratio),
+  };
+}
+
+export type BattleOdds = 'Unggul' | 'Seimbang' | 'Berisiko';
+
+export interface BattlePreview {
+  fromNodeId: string;
+  toNodeId: string;
+  send: ArmyComposition;
+  sendCount: number;
+  route: RoutePlan | null;
+  blockedReason?: string;
+  attackerLines: BattleModLine[];
+  defenderLines: BattleModLine[];
+  attPower: number;
+  defPower: number;
+  odds: BattleOdds;
+  etaHours: number;
+}
+
+/** Full pre-battle preview: route/ETA + every modifier (terrain & non-terrain) for both sides. */
+export function previewBattle(
   state: GameState,
   fromNodeId: string,
   toNodeId: string,
   ratio: number,
-): { odds: 'Unggul' | 'Seimbang' | 'Berisiko'; etaHours: number; sendCount: number } | null {
+): BattlePreview | null {
   const fromNode = state.nodes[fromNodeId];
   const toNode = state.nodes[toNodeId];
   if (!fromNode || !toNode) return null;
 
-  const route = findShortestPath(state, fromNodeId, toNodeId);
-  if (!route) return null;
+  const send = computeSendComposition(fromNode, ratio);
+  const routeRes = planRoute(state, fromNodeId, toNodeId, send, state.playerFactionId);
+  const route = isRoutePlan(routeRes) ? routeRes : null;
+  const lastEdge =
+    route && route.path.length >= 2
+      ? findEdgeBetween(state, route.path[route.path.length - 2], route.path[route.path.length - 1])
+      : null;
 
-  const send: ArmyComposition = {
-    infanteri: Math.floor(fromNode.garrison.infanteri * ratio),
-    pemanah: Math.floor(fromNode.garrison.pemanah * ratio),
-    kavaleri: Math.floor(fromNode.garrison.kavaleri * ratio),
-    meriam: Math.floor(fromNode.garrison.meriam * ratio),
-    armada: Math.floor(fromNode.garrison.armada * ratio),
-  };
+  const ctx = getBattleTerrainContext(state, toNode, lastEdge, send, toNode.garrison);
+  const attackerLines = ctx.lines.filter((l) => l.side === 'attacker');
+  const defenderLines = ctx.lines.filter((l) => l.side === 'defender');
 
-  let attPower = computeArmyPower(send, state.playerFactionId, true);
-  if (fromNode.supplyStatus === 'terancam') attPower *= 0.85;
-  if (fromNode.supplyStatus === 'terputus') attPower *= 0.6;
+  let attPower = computeArmyPowerTerrain(send, state.playerFactionId, ctx.attClass) * ctx.attGlobal;
+  if (fromNode.supplyStatus === 'terancam') {
+    attPower *= 0.85;
+    attackerLines.push({ side: 'attacker', label: 'Supply terancam', pct: -15, terrain: false });
+  } else if (fromNode.supplyStatus === 'terputus') {
+    attPower *= 0.6;
+    attackerLines.push({ side: 'attacker', label: 'Supply terputus', pct: -40, terrain: false });
+  }
+  const moraleMult = Math.max(0.4, fromNode.morale / 100);
+  attPower *= moraleMult;
+  if (moraleMult < 1) {
+    attackerLines.push({
+      side: 'attacker',
+      label: `Moral ${Math.round(fromNode.morale)}%`,
+      pct: Math.round((moraleMult - 1) * 100),
+      terrain: false,
+    });
+  }
   const attDef = FACTIONS_BY_ID[state.playerFactionId];
-  if (attDef) attPower *= 1 + attDef.commander.combatBonus;
-
-  const defenderDef = toNode.ownerFactionId ? FACTIONS_BY_ID[toNode.ownerFactionId] : undefined;
-  let defPower = computeArmyPower(toNode.garrison, toNode.ownerFactionId, true);
-  const fortBonus = 1 + toNode.buildings.benteng * 0.25 + (toNode.isCapital ? 0.2 : 0);
-  defPower *= fortBonus * (defenderDef ? defenderDef.modifiers.defenseBonus : 1);
-
-  let totalHours = 0;
-  for (let i = 0; i < route.edges.length; i++) {
-    const segFrom = route.path[i];
-    const e = route.edges[i];
-    const spd = getEdgeSpeedFactor(state, e, state.playerFactionId, segFrom);
-    totalHours += e.distance / Math.max(20, spd);
+  if (attDef) {
+    attPower *= 1 + attDef.commander.combatBonus;
+    attackerLines.push({
+      side: 'attacker',
+      label: `Panglima ${attDef.commander.name}`,
+      pct: Math.round(attDef.commander.combatBonus * 100),
+      terrain: false,
+    });
   }
 
+  const defenderDef = toNode.ownerFactionId ? FACTIONS_BY_ID[toNode.ownerFactionId] : undefined;
+  let defPower = computeArmyPowerTerrain(toNode.garrison, toNode.ownerFactionId, ctx.defClass) * ctx.defGlobal;
+  if (toNode.buildings.benteng > 0) {
+    defenderLines.push({
+      side: 'defender',
+      label: `Benteng Lv.${toNode.buildings.benteng}`,
+      pct: toNode.buildings.benteng * 25,
+      terrain: false,
+    });
+  }
+  if (toNode.isCapital) {
+    defenderLines.push({ side: 'defender', label: 'Balai Ibukota', pct: 20, terrain: false });
+  }
+  const fortBonus = 1 + toNode.buildings.benteng * 0.25 + (toNode.isCapital ? 0.2 : 0);
+  const defMod = defenderDef ? defenderDef.modifiers.defenseBonus : 1;
+  if (defMod !== 1) {
+    defenderLines.push({
+      side: 'defender',
+      label: `Doktrin ${defenderDef?.name}`,
+      pct: Math.round((defMod - 1) * 100),
+      terrain: false,
+    });
+  }
+  const defSupplyMult =
+    toNode.supplyStatus === 'aman' ? 1 : toNode.supplyStatus === 'terancam' ? 0.8 : 0.55;
+  if (toNode.ownerFactionId && defSupplyMult < 1) {
+    defenderLines.push({
+      side: 'defender',
+      label: `Supply ${toNode.supplyStatus}`,
+      pct: Math.round((defSupplyMult - 1) * 100),
+      terrain: false,
+    });
+  }
+  defPower *= fortBonus * defMod * (toNode.ownerFactionId ? defSupplyMult : 1) * Math.max(0.45, toNode.morale / 100);
+
   const ratioPow = attPower / Math.max(1, defPower);
-  const odds: 'Unggul' | 'Seimbang' | 'Berisiko' =
-    ratioPow >= 1.25 ? 'Unggul' : ratioPow >= 0.85 ? 'Seimbang' : 'Berisiko';
+  const odds: BattleOdds = ratioPow >= 1.25 ? 'Unggul' : ratioPow >= 0.85 ? 'Seimbang' : 'Berisiko';
 
   return {
-    odds,
-    etaHours: Math.max(0.5, Math.round(totalHours * 10) / 10),
+    fromNodeId,
+    toNodeId,
+    send,
     sendCount: totalTroops(send),
+    route,
+    blockedReason: isRoutePlan(routeRes) ? undefined : routeRes.blockedReason,
+    attackerLines,
+    defenderLines,
+    attPower: Math.round(attPower),
+    defPower: Math.round(defPower),
+    odds,
+    etaHours: route ? Math.round(route.totalHours * 10) / 10 : Infinity,
   };
 }
 
-const SAVE_STORAGE_KEY = 'mandala_save_v2';
+/** Pick the owned node with the fastest passable route to a target. */
+export function findBestAttackSource(
+  state: GameState,
+  targetNodeId: string,
+  ratio: number,
+): { fromNodeId: string; hours: number } | null {
+  const owned = getFactionNodes(state, state.playerFactionId).filter(
+    (n) => n.id !== targetNodeId && totalTroops(n.garrison) >= 15,
+  );
+  let best: { fromNodeId: string; hours: number } | null = null;
+  for (const n of owned) {
+    const send = computeSendComposition(n, ratio);
+    if (totalTroops(send) < 10) continue;
+    const r = planRoute(state, n.id, targetNodeId, send, state.playerFactionId);
+    if (isRoutePlan(r) && (!best || r.totalHours < best.hours)) {
+      best = { fromNodeId: n.id, hours: r.totalHours };
+    }
+  }
+  if (!best && owned.length > 0) {
+    // fall back to the closest node even if blocked, so the preview can explain why
+    return { fromNodeId: owned[0].id, hours: Infinity };
+  }
+  return best;
+}
+
+const BRIDGE_COST: Partial<ResourcePool> = { kayu: 90, besi: 30, emas: 50 };
+const BRIDGE_DESTROY_COST: Partial<ResourcePool> = { emas: 20 };
+const MOUNTAIN_PASS_COST: Partial<ResourcePool> = { kayu: 120, besi: 60, emas: 90 };
+export const TERRAIN_WORK_COSTS = {
+  bridge: BRIDGE_COST,
+  destroyBridge: BRIDGE_DESTROY_COST,
+  mountainPass: MOUNTAIN_PASS_COST,
+};
+
+function playerTouchesEdge(state: GameState, edge: MapEdge): boolean {
+  return (
+    state.nodes[edge.from]?.ownerFactionId === state.playerFactionId ||
+    state.nodes[edge.to]?.ownerFactionId === state.playerFactionId
+  );
+}
+
+export function buildBridge(rawState: GameState, edgeId: string): { state: GameState; error?: string } {
+  const edge = rawState.edges.find((e) => e.id === edgeId);
+  if (!edge || !edge.riverCrossing) return { state: rawState, error: 'Tidak ada penyeberangan sungai di jalur ini.' };
+  if (edge.bridge) return { state: rawState, error: 'Jembatan sudah berdiri.' };
+  if (!playerTouchesEdge(rawState, edge)) {
+    return { state: rawState, error: 'Jembatan hanya bisa dibangun dari wilayah milikmu.' };
+  }
+  const faction = rawState.factions[rawState.playerFactionId];
+  if (!canAfford(faction.resources, BRIDGE_COST)) {
+    return { state: rawState, error: 'Butuh 90 Kayu, 30 Besi & 50 Emas untuk membangun jembatan.' };
+  }
+  const state: GameState = {
+    ...rawState,
+    edges: rawState.edges.map((e) => (e.id === edgeId ? { ...e, bridge: true } : e)),
+    factions: {
+      ...rawState.factions,
+      [rawState.playerFactionId]: {
+        ...faction,
+        resources: { ...faction.resources },
+        contributionPoints: faction.contributionPoints + 20,
+      },
+    },
+  };
+  spendResources(state.factions[rawState.playerFactionId].resources, BRIDGE_COST);
+  const a = state.nodes[edge.from].name.split(' (')[0];
+  const b = state.nodes[edge.to].name.split(' (')[0];
+  addPrasasti(state, 'politik', `Jembatan baru berdiri di sungai antara ${a} dan ${b}.`);
+  addNotification(state, `🌉 Jembatan ${a} ↔ ${b} selesai! Penyeberangan normal & tanpa penalti serangan.`, 'success');
+  return { state };
+}
+
+export function destroyBridge(rawState: GameState, edgeId: string): { state: GameState; error?: string } {
+  const edge = rawState.edges.find((e) => e.id === edgeId);
+  if (!edge || !edge.bridge) return { state: rawState, error: 'Tidak ada jembatan di jalur ini.' };
+  if (!playerTouchesEdge(rawState, edge)) {
+    return { state: rawState, error: 'Pasukanmu harus menguasai salah satu tepi sungai.' };
+  }
+  const faction = rawState.factions[rawState.playerFactionId];
+  if (!canAfford(faction.resources, BRIDGE_DESTROY_COST)) {
+    return { state: rawState, error: 'Butuh 20 Emas untuk membongkar jembatan.' };
+  }
+  const state: GameState = {
+    ...rawState,
+    edges: rawState.edges.map((e) => (e.id === edgeId ? { ...e, bridge: false } : e)),
+    factions: {
+      ...rawState.factions,
+      [rawState.playerFactionId]: { ...faction, resources: { ...faction.resources } },
+    },
+  };
+  spendResources(state.factions[rawState.playerFactionId].resources, BRIDGE_DESTROY_COST);
+  const a = state.nodes[edge.from].name.split(' (')[0];
+  const b = state.nodes[edge.to].name.split(' (')[0];
+  addPrasasti(state, 'perang', `Jembatan antara ${a} dan ${b} dihancurkan untuk menahan musuh.`);
+  addNotification(state, `💥 Jembatan ${a} ↔ ${b} dihancurkan: musuh kini menyeberang 3x lebih lama & -30% serangan.`, 'warn');
+  return { state };
+}
+
+export function buildMountainPass(rawState: GameState, nodeId: string): { state: GameState; error?: string } {
+  const node = rawState.nodes[nodeId];
+  if (!node || node.ownerFactionId !== rawState.playerFactionId) {
+    return { state: rawState, error: 'Wilayah ini bukan milikmu.' };
+  }
+  if (node.terrain !== 'pegunungan') return { state: rawState, error: 'Celah gunung hanya untuk Pegunungan.' };
+  if (node.mountainPass) return { state: rawState, error: 'Celah/Jalan Gunung sudah ada.' };
+  const faction = rawState.factions[rawState.playerFactionId];
+  if (!canAfford(faction.resources, MOUNTAIN_PASS_COST)) {
+    return { state: rawState, error: 'Butuh 120 Kayu, 60 Besi & 90 Emas untuk membuka Jalan Gunung.' };
+  }
+  const state: GameState = {
+    ...rawState,
+    nodes: { ...rawState.nodes, [nodeId]: { ...node, mountainPass: true } },
+    factions: {
+      ...rawState.factions,
+      [rawState.playerFactionId]: {
+        ...faction,
+        resources: { ...faction.resources },
+        contributionPoints: faction.contributionPoints + 25,
+      },
+    },
+  };
+  spendResources(state.factions[rawState.playerFactionId].resources, MOUNTAIN_PASS_COST);
+  addNotification(
+    state,
+    `⛰️ Jalan Gunung di ${node.name} dibuka: pergerakan hanya -10% & meriam kini bisa lewat.`,
+    'success',
+  );
+  return { state };
+}
+
+const SAVE_STORAGE_KEY = 'mandala_save_v3';
 
 export function saveGameState(state: GameState): void {
   try {
@@ -2825,10 +3641,14 @@ export function loadSavedGameState(): GameState | null {
     const raw = localStorage.getItem(SAVE_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<GameState>;
+    const anyNode = parsed?.nodes ? Object.values(parsed.nodes)[0] : undefined;
     if (
       !parsed ||
       typeof parsed.playerFactionId !== 'string' ||
       !parsed.nodes ||
+      !anyNode ||
+      typeof anyNode.terrain !== 'string' ||
+      !Array.isArray(parsed.edges) ||
       !parsed.factions ||
       !parsed.playerVillage ||
       !Array.isArray(parsed.playerVillage.placedBuildings) ||

@@ -21,10 +21,19 @@ import {
   VILLAGE_BUILDING_META,
   VILLAGE_GRID_COLS,
   VILLAGE_GRID_ROWS,
-  canPlaceOnVillageGrid,
+  getVillageHarvestBreakdown,
+  getVillagePlacementIssue,
   totalTroops,
 } from '../game/engine';
 import { FACTIONS_BY_ID } from '../game/factions';
+import {
+  RESOURCE_ICON,
+  RESOURCE_LABEL,
+  TERRAIN_DEFS,
+  getNodeProductionModLines,
+  getVillageTileType,
+  pctText,
+} from '../game/terrain';
 import {
   GameState,
   MarketTradeType,
@@ -518,6 +527,41 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
       ctx.stroke();
 
       if (showFullGrid) {
+        // Color-code local terrain tiles (Air = red hatched, Terasering = cyan, Hutan = dark green, Pasir = sand)
+        for (let gy = 0; gy < VILLAGE_GRID_ROWS; gy++) {
+          for (let gx = 0; gx < VILLAGE_GRID_COLS; gx++) {
+            const tile = getVillageTileType(gx, gy);
+            if (tile === 'P') continue;
+            traceIsoDiamond(ctx, gx, gy, 1);
+            if (tile === 'A') {
+              ctx.fillStyle = 'rgba(220, 38, 38, 0.34)';
+              ctx.fill();
+              // Red cross-hatch inside forbidden water tile
+              const top = gridToScreen(gx, gy);
+              const bottom = gridToScreen(gx + 1, gy + 1);
+              const left = gridToScreen(gx, gy + 1);
+              const right = gridToScreen(gx + 1, gy);
+              ctx.strokeStyle = 'rgba(248, 113, 113, 0.72)';
+              ctx.lineWidth = 1;
+              ctx.beginPath();
+              ctx.moveTo(top.sx, top.sy);
+              ctx.lineTo(bottom.sx, bottom.sy);
+              ctx.moveTo(left.sx, left.sy);
+              ctx.lineTo(right.sx, right.sy);
+              ctx.stroke();
+            } else if (tile === 'T') {
+              ctx.fillStyle = 'rgba(56, 189, 248, 0.24)';
+              ctx.fill();
+            } else if (tile === 'H') {
+              ctx.fillStyle = 'rgba(22, 101, 52, 0.34)';
+              ctx.fill();
+            } else if (tile === 'S') {
+              ctx.fillStyle = 'rgba(234, 179, 8, 0.26)';
+              ctx.fill();
+            }
+          }
+        }
+
         ctx.strokeStyle = 'rgba(255, 255, 255, 0.17)';
         ctx.lineWidth = 0.8;
         for (let i = 0; i <= VILLAGE_GRID_COLS; i++) {
@@ -538,25 +582,49 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
       }
       ctx.restore();
 
-      // 3. Placement / Move Ghost Footprint Preview
+      // 3. Placement / Move Ghost Footprint Preview (terrain-aware)
       if (ui.hoverTile && (ui.toolMode === 'build' || (ui.toolMode === 'move' && ui.movingUid))) {
-        const ghostSize =
-          ui.toolMode === 'build'
-            ? VILLAGE_BUILDING_META[ui.buildType].size
-            : s.playerVillage.placedBuildings.find((x) => x.uid === ui.movingUid)?.size ?? 1;
-        const canPlace = canPlaceOnVillageGrid(
+        const movingObj =
+          ui.toolMode === 'move'
+            ? s.playerVillage.placedBuildings.find((x) => x.uid === ui.movingUid)
+            : undefined;
+        const ghostType: VillageBuildingId = ui.toolMode === 'build' ? ui.buildType : movingObj?.type ?? 'tembok';
+        const ghostSize: 1 | 2 =
+          ui.toolMode === 'build' ? VILLAGE_BUILDING_META[ui.buildType].size : movingObj?.size ?? 1;
+        const issue = getVillagePlacementIssue(
           s.playerVillage.placedBuildings,
+          ghostType,
           ui.hoverTile.gx,
           ui.hoverTile.gy,
           ghostSize,
           ui.toolMode === 'move' ? ui.movingUid ?? undefined : undefined,
         );
+        const canPlace = issue === null;
         traceIsoDiamond(ctx, ui.hoverTile.gx, ui.hoverTile.gy, ghostSize);
-        ctx.fillStyle = canPlace ? 'rgba(34, 197, 94, 0.36)' : 'rgba(239, 68, 68, 0.42)';
+        ctx.fillStyle = canPlace ? 'rgba(34, 197, 94, 0.36)' : 'rgba(239, 68, 68, 0.46)';
         ctx.fill();
         ctx.strokeStyle = canPlace ? '#4ade80' : '#f87171';
         ctx.lineWidth = 2.4;
         ctx.stroke();
+
+        if (issue) {
+          const gp = gridToScreen(ui.hoverTile.gx + ghostSize / 2, ui.hoverTile.gy + ghostSize / 2);
+          ctx.save();
+          ctx.font = '700 10px "Plus Jakarta Sans", sans-serif';
+          const tw = ctx.measureText(issue).width;
+          ctx.fillStyle = 'rgba(127, 29, 29, 0.94)';
+          ctx.strokeStyle = '#fca5a5';
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.roundRect(gp.sx - tw / 2 - 8, gp.sy - 34, tw + 16, 18, 7);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = '#fecaca';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(issue, gp.sx, gp.sy - 25);
+          ctx.restore();
+        }
       }
 
       // 4. River & Bay shimmer
@@ -1015,8 +1083,25 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
       >
         <span style={{ fontSize: 22 }}>{playerFactionDef.crest}</span>
         <div>
-          <div style={{ fontWeight: 700, fontSize: 14, color: 'var(--gold-bright)' }}>
-            {state.playerVillage.name}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <span style={{ fontWeight: 700, fontSize: 14, color: 'var(--gold-bright)' }}>
+              {state.playerVillage.name}
+            </span>
+            {homeNode && (
+              <span
+                style={{
+                  fontSize: 10,
+                  padding: '2px 7px',
+                  borderRadius: 6,
+                  background: `${TERRAIN_DEFS[homeNode.terrain].color}33`,
+                  border: `1px solid ${TERRAIN_DEFS[homeNode.terrain].color}88`,
+                  color: '#f8fafc',
+                }}
+              >
+                {TERRAIN_DEFS[homeNode.terrain].icon} {TERRAIN_DEFS[homeNode.terrain].name}
+                {homeNode.riverside ? ' • 〰️ Tepi Sungai' : ''}
+              </span>
+            )}
           </div>
           <div style={{ fontSize: 11, color: 'var(--parchment-muted)' }}>
             {playerFactionDef.name} • Jabatan:{' '}
@@ -1329,47 +1414,131 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
               )}
             </div>
 
-            {/* Production & Harvest Info */}
-            {selectedMeta.harvestResource && (
-              <div
-                style={{
-                  background: 'rgba(0,0,0,0.24)',
-                  padding: 10,
-                  borderRadius: 10,
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                }}
-              >
-                <div>
-                  <div style={{ fontSize: 11, color: 'var(--parchment-muted)' }}>
-                    Siap Dipanen ({selectedMeta.harvestResource.toUpperCase()})
+            {/* Production & Harvest Info (with home terrain + local tile breakdown) */}
+            {selectedMeta.harvestResource && (() => {
+              const bd = getVillageHarvestBreakdown(state, selectedBuilding);
+              return (
+                <div
+                  style={{
+                    background: 'rgba(0,0,0,0.24)',
+                    padding: 10,
+                    borderRadius: 10,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <div>
+                      <div style={{ fontSize: 11, color: 'var(--parchment-muted)' }}>
+                        Siap Dipanen ({selectedMeta.harvestResource.toUpperCase()})
+                      </div>
+                      <div style={{ fontSize: 16, fontWeight: 700, color: '#fde68a' }}>
+                        {Math.floor(selectedBuilding.pendingHarvest)}{' '}
+                        <span style={{ fontSize: 11, color: '#86efac' }}>
+                          (+{bd.perHour}/jam)
+                        </span>
+                      </div>
+                    </div>
+                    <button
+                      disabled={selectedBuilding.pendingHarvest < 1}
+                      onClick={() => {
+                        spawnFeedbackAtGrid(
+                          selectedBuilding.gx,
+                          selectedBuilding.gy,
+                          selectedBuilding.size,
+                          `+${Math.floor(selectedBuilding.pendingHarvest)} ${selectedMeta.icon}`,
+                          '#fde047',
+                          true,
+                        );
+                        onHarvestBuilding(selectedBuilding.uid);
+                      }}
+                      className="btn-gold"
+                      style={{ padding: '6px 12px', borderRadius: 8, fontSize: 12 }}
+                    >
+                      Panen
+                    </button>
                   </div>
-                  <div style={{ fontSize: 16, fontWeight: 700, color: '#fde68a' }}>
-                    {Math.floor(selectedBuilding.pendingHarvest)}{' '}
-                    <span style={{ fontSize: 11, color: '#86efac' }}>
-                      (+{Math.round(selectedBuilding.level * selectedMeta.harvestPerHourPerLevel * (1 + state.playerVillage.adjacencyBonusPct / 100))}/jam)
-                    </span>
+
+                  {/* Terrain & tile modifier breakdown */}
+                  <div
+                    style={{
+                      paddingTop: 6,
+                      borderTop: '1px solid rgba(255,255,255,0.08)',
+                      fontSize: 10.5,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 2,
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--parchment-muted)' }}>
+                      <span>Dasar (Lv.{selectedBuilding.level})</span>
+                      <span>+{bd.basePerHour}/jam</span>
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <span style={{ color: 'var(--parchment-muted)' }}>
+                        Terrain Lokasi ({bd.homeTerrainIcon} {bd.homeTerrainName})
+                      </span>
+                      <strong
+                        style={{
+                          color:
+                            bd.homeTerrainMult > 1
+                              ? '#86efac'
+                              : bd.homeTerrainMult < 1
+                                ? '#fca5a5'
+                                : '#e2e8f0',
+                        }}
+                      >
+                        {bd.homeTerrainMult === 1 ? '0%' : pctText(bd.homeTerrainMult)}
+                      </strong>
+                    </div>
+                    {bd.tileBonusLabel && (
+                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                        <span style={{ color: 'var(--parchment-muted)' }}>Bonus Petak Desa</span>
+                        <strong style={{ color: '#86efac' }}>{bd.tileBonusLabel}</strong>
+                      </div>
+                    )}
+                    {state.playerVillage.adjacencyBonusPct > 0 && (
+                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                        <span style={{ color: 'var(--parchment-muted)' }}>Sinergi Tata Desa</span>
+                        <strong style={{ color: '#fde047' }}>+{state.playerVillage.adjacencyBonusPct}%</strong>
+                      </div>
+                    )}
                   </div>
                 </div>
-                <button
-                  disabled={selectedBuilding.pendingHarvest < 1}
-                  onClick={() => {
-                    spawnFeedbackAtGrid(
-                      selectedBuilding.gx,
-                      selectedBuilding.gy,
-                      selectedBuilding.size,
-                      `+${Math.floor(selectedBuilding.pendingHarvest)} ${selectedMeta.icon}`,
-                      '#fde047',
-                      true,
-                    );
-                    onHarvestBuilding(selectedBuilding.uid);
-                  }}
-                  className="btn-gold"
-                  style={{ padding: '6px 12px', borderRadius: 8, fontSize: 12 }}
-                >
-                  Panen
-                </button>
+              );
+            })()}
+
+            {/* Home Location Terrain Production Summary (shown on Pendopo) */}
+            {selectedBuilding.type === 'pendopo' && homeNode && (
+              <div
+                style={{
+                  background: 'rgba(5, 20, 17, 0.72)',
+                  border: `1px solid ${TERRAIN_DEFS[homeNode.terrain].color}66`,
+                  borderRadius: 10,
+                  padding: 10,
+                  fontSize: 11,
+                }}
+              >
+                <div style={{ fontWeight: 700, color: 'var(--gold-bright)', marginBottom: 4 }}>
+                  {TERRAIN_DEFS[homeNode.terrain].icon} Bonus/Penalti Terrain Desa ({TERRAIN_DEFS[homeNode.terrain].name})
+                </div>
+                {getNodeProductionModLines(homeNode).length === 0 ? (
+                  <div style={{ color: 'var(--parchment-muted)', fontSize: 10.5 }}>
+                    Produksi normal (0%) di lokasi ini.
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                    {getNodeProductionModLines(homeNode).map((m, i) => (
+                      <div key={i} style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10.5 }}>
+                        <span style={{ color: 'var(--parchment-muted)' }}>
+                          {RESOURCE_ICON[m.resource]} {RESOURCE_LABEL[m.resource]} ({m.label})
+                        </span>
+                        <strong style={{ color: m.mult > 1 ? '#86efac' : '#fca5a5' }}>{pctText(m.mult)}</strong>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
 

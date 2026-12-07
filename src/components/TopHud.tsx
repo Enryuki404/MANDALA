@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { TIER_REQUIREMENTS } from '../game/engine';
 import { FACTIONS_BY_ID } from '../game/factions';
+import { getSeason, seasonLabel } from '../game/terrain';
 import { GameState, ResourceType } from '../game/types';
 
 interface TopHudProps {
@@ -184,7 +185,7 @@ export const TopHud: React.FC<TopHudProps> = ({
             }}
           >
             <Wind size={13} />
-            Muson {state.muson === 'barat' ? 'Barat' : 'Timur'} ({state.musonDaysLeft}h lagi)
+            Muson {state.muson === 'barat' ? 'Barat' : 'Timur'} • {seasonLabel(getSeason(state))} ({state.musonDaysLeft}h)
           </div>
 
           {state.activeDisasters.length > 0 && (

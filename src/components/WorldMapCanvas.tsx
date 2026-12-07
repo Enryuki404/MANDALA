@@ -1,14 +1,23 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { LocateFixed, ZoomIn, ZoomOut } from 'lucide-react';
-import { totalTroops } from '../game/engine';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { BookOpen, Layers, LocateFixed, X, ZoomIn, ZoomOut } from 'lucide-react';
+import {
+  CONVOY_TROOPS,
+  RoutePlan,
+  computeSendComposition,
+  isRoutePlan,
+  planRoute,
+  totalTroops,
+} from '../game/engine';
 import { FACTIONS_BY_ID } from '../game/factions';
 import { WORLD_HEIGHT, WORLD_WIDTH } from '../game/mapData';
-import { GameState, MapNode, SupplyStatus, DisasterType } from '../game/types';
+import { RIVER_INFO, TERRAIN_DEFS, TERRAIN_ORDER, getSeason, seasonLabel } from '../game/terrain';
+import { DisasterType, GameState, MapNode, SupplyStatus } from '../game/types';
 
 interface WorldMapCanvasProps {
   state: GameState;
   selectedNodeId: string | null;
   dispatchMode: 'none' | 'army' | 'convoy';
+  dispatchRatio?: number;
   showSupplyOverlay: boolean;
   onSelectNode: (nodeId: string) => void;
   onDispatchTarget: (targetNodeId: string) => void;
@@ -38,12 +47,23 @@ const DISASTER_ICON: Record<DisasterType, string> = {
   tsunami: '🌊',
   badai_laut: '⛈️',
   kemarau_panjang: '☀️',
+  kebakaran_rumput: '🔥',
+  banjir_sungai: '🌧️',
 };
+
+const OVERLAY_CELL = 6;
+
+function hexToRgb(hex: string): [number, number, number] {
+  const clean = hex.replace('#', '');
+  const num = parseInt(clean, 16);
+  return [(num >> 16) & 255, (num >> 8) & 255, num & 255];
+}
 
 export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
   state,
   selectedNodeId,
   dispatchMode,
+  dispatchRatio = 0.65,
   showSupplyOverlay,
   onSelectNode,
   onDispatchTarget,
@@ -53,6 +73,13 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const mapImgRef = useRef<HTMLImageElement | null>(null);
   const mapLoadedRef = useRef<boolean>(false);
+  const terrainOverlayRef = useRef<HTMLCanvasElement | null>(null);
+  const cellOwnerRef = useRef<Int16Array | null>(null);
+  const cellGridDimsRef = useRef<{ gw: number; gh: number }>({ gw: 0, gh: 0 });
+  const nodeIdsRef = useRef<string[]>([]);
+
+  const [showTerrainOverlay, setShowTerrainOverlay] = useState(true);
+  const [showLegend, setShowLegend] = useState(false);
 
   useEffect(() => {
     const img = new Image();
@@ -60,6 +87,92 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
     img.onload = () => {
       mapImgRef.current = img;
       mapLoadedRef.current = true;
+
+      // Build coastline-clipped terrain territory overlay & land-click lookup grid
+      try {
+        const gw = Math.ceil(WORLD_WIDTH / OVERLAY_CELL);
+        const gh = Math.ceil(WORLD_HEIGHT / OVERLAY_CELL);
+        const sampleCanvas = document.createElement('canvas');
+        sampleCanvas.width = gw;
+        sampleCanvas.height = gh;
+        const sctx = sampleCanvas.getContext('2d');
+        if (!sctx) return;
+        sctx.drawImage(img, 0, 0, gw, gh);
+        const srcData = sctx.getImageData(0, 0, gw, gh).data;
+
+        const nodesArr = Object.values(stateRef.current.nodes);
+        nodeIdsRef.current = nodesArr.map((n) => n.id);
+        const owner = new Int16Array(gw * gh);
+        owner.fill(-1);
+
+        const maxDistSq = 150 * 150;
+        for (let gy = 0; gy < gh; gy++) {
+          const wy = gy * OVERLAY_CELL + OVERLAY_CELL * 0.5;
+          for (let gx = 0; gx < gw; gx++) {
+            const wx = gx * OVERLAY_CELL + OVERLAY_CELL * 0.5;
+            if (wx < 24 || wx > WORLD_WIDTH - 24 || wy < 24 || wy > WORLD_HEIGHT - 24) continue;
+            if (wy > 825 && wx > 1150) continue; // exclude Australia corner
+            const pIdx = (gy * gw + gx) * 4;
+            const r = srcData[pIdx];
+            const g = srcData[pIdx + 1];
+            const b = srcData[pIdx + 2];
+            const isLand = b < g * 0.78 && r > g * 0.42 && r + g + b > 70;
+            if (!isLand) continue;
+
+            let bestIdx = -1;
+            let bestDistSq = maxDistSq;
+            for (let i = 0; i < nodesArr.length; i++) {
+              const dx = nodesArr[i].x - wx;
+              const dy = nodesArr[i].y - wy;
+              const dSq = dx * dx + dy * dy;
+              if (dSq < bestDistSq) {
+                bestDistSq = dSq;
+                bestIdx = i;
+              }
+            }
+            owner[gy * gw + gx] = bestIdx;
+          }
+        }
+
+        const outCanvas = document.createElement('canvas');
+        outCanvas.width = gw;
+        outCanvas.height = gh;
+        const octx = outCanvas.getContext('2d');
+        if (!octx) return;
+        const outImg = octx.createImageData(gw, gh);
+        const out = outImg.data;
+        const palette = nodesArr.map((n) => hexToRgb(TERRAIN_DEFS[n.terrain].color));
+
+        for (let gy = 0; gy < gh; gy++) {
+          for (let gx = 0; gx < gw; gx++) {
+            const idx = gy * gw + gx;
+            const o = owner[idx];
+            if (o < 0) continue;
+            const isBorder =
+              (gx + 1 < gw && owner[idx + 1] !== o) ||
+              (gy + 1 < gh && owner[idx + gw] !== o);
+            const [r, g, b] = palette[o];
+            const pIdx = idx * 4;
+            if (isBorder) {
+              out[pIdx] = Math.min(255, r + 35);
+              out[pIdx + 1] = Math.min(255, g + 35);
+              out[pIdx + 2] = Math.min(255, b + 35);
+              out[pIdx + 3] = 128;
+            } else {
+              out[pIdx] = r;
+              out[pIdx + 1] = g;
+              out[pIdx + 2] = b;
+              out[pIdx + 3] = 76;
+            }
+          }
+        }
+        octx.putImageData(outImg, 0, 0);
+        terrainOverlayRef.current = outCanvas;
+        cellOwnerRef.current = owner;
+        cellGridDimsRef.current = { gw, gh };
+      } catch {
+        // ignore tainted canvas if any
+      }
     };
   }, []);
 
@@ -70,12 +183,34 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
   const stateRef = useRef(state);
   stateRef.current = state;
 
-  const propsRef = useRef({ selectedNodeId, dispatchMode, showSupplyOverlay });
-  propsRef.current = { selectedNodeId, dispatchMode, showSupplyOverlay };
-
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const hoveredRef = useRef<string | null>(null);
   hoveredRef.current = hoveredNodeId;
+
+  const previewRoute: ReturnType<typeof planRoute> | null = useMemo(() => {
+    if (dispatchMode === 'none' || !selectedNodeId || !hoveredNodeId || selectedNodeId === hoveredNodeId) {
+      return null;
+    }
+    const src = state.nodes[selectedNodeId];
+    if (!src) return null;
+    const troops = dispatchMode === 'army' ? computeSendComposition(src, dispatchRatio) : CONVOY_TROOPS;
+    return planRoute(state, selectedNodeId, hoveredNodeId, troops, state.playerFactionId);
+  }, [dispatchMode, selectedNodeId, hoveredNodeId, state, dispatchRatio]);
+
+  const propsRef = useRef({
+    selectedNodeId,
+    dispatchMode,
+    showSupplyOverlay,
+    showTerrainOverlay,
+    previewRoute,
+  });
+  propsRef.current = {
+    selectedNodeId,
+    dispatchMode,
+    showSupplyOverlay,
+    showTerrainOverlay,
+    previewRoute,
+  };
 
   const dragRef = useRef<{
     active: boolean;
@@ -165,8 +300,13 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
 
       const s = stateRef.current;
       const cam = cameraRef.current;
-      const { selectedNodeId: selId, dispatchMode: dispMode, showSupplyOverlay: showSupply } =
-        propsRef.current;
+      const {
+        selectedNodeId: selId,
+        dispatchMode: dispMode,
+        showSupplyOverlay: showSupply,
+        showTerrainOverlay: showTerrain,
+        previewRoute: routePrev,
+      } = propsRef.current;
       const hovId = hoveredRef.current;
 
       ctx.save();
@@ -191,9 +331,12 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
       ctx.translate(cam.x, cam.y);
       ctx.scale(cam.zoom, cam.zoom);
 
-      // 2. Painted Nusantara Archipelago Map (replaces geometric polygons)
+      // 2. Painted Nusantara Archipelago Map + Coastline-clipped Terrain Overlay
       if (mapLoadedRef.current && mapImgRef.current) {
         ctx.drawImage(mapImgRef.current, 0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+        if (showTerrain && terrainOverlayRef.current) {
+          ctx.drawImage(terrainOverlayRef.current, 0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+        }
       } else {
         ctx.fillStyle = '#072a25';
         ctx.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
@@ -304,22 +447,89 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
         ctx.moveTo(a.x, a.y);
         ctx.lineTo(b.x, b.y);
         ctx.stroke();
+
+        // River crossing / bridge badge at midpoint
+        if (edge.riverCrossing) {
+          const mx = (a.x + b.x) * 0.5;
+          const my = (a.y + b.y) * 0.5;
+          ctx.setLineDash([]);
+          ctx.fillStyle = edge.bridge ? 'rgba(16, 85, 58, 0.92)' : 'rgba(14, 65, 95, 0.92)';
+          ctx.strokeStyle = edge.bridge ? '#86efac' : '#38bdf8';
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.arc(mx, my, 8.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = '#ffffff';
+          ctx.font = '10px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(edge.bridge ? '🌉' : '〰', mx, my + 0.5);
+        }
         ctx.restore();
       }
 
-      // 6. Dispatch aiming line
+      // 6. Terrain-aware Dispatch Route Preview
       if (dispMode !== 'none' && selId && hovId && selId !== hovId) {
         const src = s.nodes[selId];
         const dst = s.nodes[hovId];
         if (src && dst) {
           ctx.save();
-          ctx.strokeStyle = dispMode === 'army' ? '#f97316' : '#22c55e';
-          ctx.lineWidth = 3;
-          ctx.setLineDash([10, 6]);
-          ctx.beginPath();
-          ctx.moveTo(src.x, src.y);
-          ctx.lineTo(dst.x, dst.y);
-          ctx.stroke();
+          if (routePrev && isRoutePlan(routePrev)) {
+            const plan: RoutePlan = routePrev;
+            for (const seg of plan.segments) {
+              const sa = s.nodes[seg.from];
+              const sb = s.nodes[seg.to];
+              if (!sa || !sb) continue;
+              const segColor =
+                seg.speedFactor >= 1.1 ? '#22c55e' : seg.speedFactor >= 0.7 ? '#f59e0b' : '#ef4444';
+              ctx.strokeStyle = segColor;
+              ctx.lineWidth = 4.2;
+              ctx.setLineDash([10, 5]);
+              ctx.beginPath();
+              ctx.moveTo(sa.x, sa.y);
+              ctx.lineTo(sb.x, sb.y);
+              ctx.stroke();
+            }
+            ctx.setLineDash([]);
+            const etaText = `⏱ ~${plan.totalHours.toFixed(1)} jam`;
+            ctx.font = '700 11px "Plus Jakarta Sans", sans-serif';
+            const tw = ctx.measureText(etaText).width;
+            ctx.fillStyle = 'rgba(7, 25, 22, 0.94)';
+            ctx.strokeStyle = '#f2cf7e';
+            ctx.lineWidth = 1.4;
+            ctx.beginPath();
+            ctx.roundRect(dst.x - tw / 2 - 8, dst.y - 36, tw + 16, 20, 8);
+            ctx.fill();
+            ctx.stroke();
+            ctx.fillStyle = '#f2cf7e';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(etaText, dst.x, dst.y - 26);
+          } else {
+            ctx.strokeStyle = '#ef4444';
+            ctx.lineWidth = 3;
+            ctx.setLineDash([7, 7]);
+            ctx.beginPath();
+            ctx.moveTo(src.x, src.y);
+            ctx.lineTo(dst.x, dst.y);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            const blkText = '✖ Terhalang Medan';
+            ctx.font = '700 11px "Plus Jakarta Sans", sans-serif';
+            const tw = ctx.measureText(blkText).width;
+            ctx.fillStyle = 'rgba(127, 29, 29, 0.94)';
+            ctx.strokeStyle = '#fca5a5';
+            ctx.lineWidth = 1.3;
+            ctx.beginPath();
+            ctx.roundRect(dst.x - tw / 2 - 8, dst.y - 36, tw + 16, 20, 8);
+            ctx.fill();
+            ctx.stroke();
+            ctx.fillStyle = '#fecaca';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(blkText, dst.x, dst.y - 26);
+          }
           ctx.restore();
         }
       }
@@ -467,6 +677,30 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
           ctx.fillText('VASSAL', node.x, node.y - r - 6);
         }
 
+        // Terrain mini-badge (top-left of node)
+        const tDef = TERRAIN_DEFS[node.terrain];
+        if (tDef && (showTerrain || isSelected || isHovered || cam.zoom >= 0.7)) {
+          ctx.fillStyle = 'rgba(7, 25, 22, 0.88)';
+          ctx.strokeStyle = tDef.color;
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.arc(node.x - r - 2, node.y - r + 1, 7.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.font = '9px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(tDef.icon, node.x - r - 2, node.y - r + 1.5);
+        }
+
+        // Riverside subtle dot (bottom-right of node)
+        if (node.riverside) {
+          ctx.fillStyle = '#38bdf8';
+          ctx.beginPath();
+          ctx.arc(node.x + r - 1, node.y + r - 1, 3.2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
         // Disaster floating hazard icon
         if (nodeDisaster) {
           ctx.font = '14px sans-serif';
@@ -601,7 +835,23 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
         best = node;
       }
     }
-    return best;
+    if (best) return best;
+
+    // Fallback: click anywhere on land territory to select its region
+    const owner = cellOwnerRef.current;
+    const { gw, gh } = cellGridDimsRef.current;
+    if (owner && gw > 0 && gh > 0) {
+      const gx = Math.floor(wx / OVERLAY_CELL);
+      const gy = Math.floor(wy / OVERLAY_CELL);
+      if (gx >= 0 && gx < gw && gy >= 0 && gy < gh) {
+        const idx = owner[gy * gw + gx];
+        if (idx >= 0) {
+          const nid = nodeIdsRef.current[idx];
+          if (nid && state.nodes[nid]) return state.nodes[nid];
+        }
+      }
+    }
+    return null;
   };
 
   const handleMouseDown = (e: React.MouseEvent) => {
@@ -702,7 +952,164 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
         }}
       />
 
-      {/* Dispatch mode banner */}
+      {/* Top-left Terrain Layer & Collapsible Terrain Legend Controls */}
+      <div
+        style={{
+          position: 'absolute',
+          top: 12,
+          left: 14,
+          zIndex: 28,
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'flex-start',
+          gap: 8,
+        }}
+      >
+        <div style={{ display: 'flex', gap: 6 }}>
+          <button
+            onClick={() => setShowTerrainOverlay((v) => !v)}
+            className="btn-ghost"
+            style={{
+              padding: '6px 10px',
+              borderRadius: 8,
+              fontSize: 11,
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              borderColor: showTerrainOverlay ? 'var(--gold-bright)' : undefined,
+              color: showTerrainOverlay ? 'var(--gold-bright)' : undefined,
+            }}
+          >
+            <Layers size={14} />
+            Lapisan Terrain {showTerrainOverlay ? 'ON' : 'OFF'}
+          </button>
+          <button
+            onClick={() => setShowLegend((v) => !v)}
+            className="btn-ghost"
+            style={{
+              padding: '6px 10px',
+              borderRadius: 8,
+              fontSize: 11,
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              borderColor: showLegend ? 'var(--gold-bright)' : undefined,
+              color: showLegend ? 'var(--gold-bright)' : undefined,
+            }}
+          >
+            <BookOpen size={14} />
+            Legenda Terrain
+          </button>
+        </div>
+
+        {showLegend && (
+          <div
+            className="panel-surface"
+            style={{
+              width: 310,
+              maxHeight: '48vh',
+              overflowY: 'auto',
+              padding: '10px 12px',
+              borderRadius: 12,
+              fontSize: 11,
+              boxShadow: '0 12px 28px rgba(0,0,0,0.5)',
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                marginBottom: 8,
+                paddingBottom: 6,
+                borderBottom: '1px solid rgba(212,168,83,0.22)',
+              }}
+            >
+              <div>
+                <div className="font-cinzel" style={{ fontSize: 13, fontWeight: 700, color: 'var(--gold-bright)' }}>
+                  Legenda Terrain Nusantara
+                </div>
+                <div style={{ fontSize: 10, color: 'var(--parchment-muted)' }}>
+                  Musim aktif: {seasonLabel(getSeason(state))}
+                </div>
+              </div>
+              <button
+                onClick={() => setShowLegend(false)}
+                className="btn-ghost"
+                style={{ padding: 4, borderRadius: 6 }}
+                title="Tutup Legenda"
+              >
+                <X size={13} />
+              </button>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+              {TERRAIN_ORDER.map((tid) => {
+                const td = TERRAIN_DEFS[tid];
+                return (
+                  <div
+                    key={tid}
+                    style={{
+                      padding: '6px 8px',
+                      borderRadius: 8,
+                      background: 'rgba(6, 22, 19, 0.72)',
+                      border: `1px solid ${td.color}55`,
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700 }}>
+                      <span
+                        style={{
+                          width: 10,
+                          height: 10,
+                          borderRadius: 3,
+                          background: td.color,
+                          display: 'inline-block',
+                          flexShrink: 0,
+                        }}
+                      />
+                      <span>{td.icon}</span>
+                      <span style={{ color: 'var(--gold-bright)' }}>{td.name}</span>
+                    </div>
+                    <div style={{ fontSize: 10, color: 'var(--parchment-muted)', marginTop: 2, lineHeight: 1.35 }}>
+                      {td.rules.join(' • ')}
+                    </div>
+                  </div>
+                );
+              })}
+
+              {/* 7th terrain feature: Sungai */}
+              <div
+                style={{
+                  padding: '6px 8px',
+                  borderRadius: 8,
+                  background: 'rgba(6, 22, 19, 0.72)',
+                  border: `1px solid ${RIVER_INFO.color}66`,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700 }}>
+                  <span
+                    style={{
+                      width: 10,
+                      height: 10,
+                      borderRadius: 3,
+                      background: RIVER_INFO.color,
+                      display: 'inline-block',
+                      flexShrink: 0,
+                    }}
+                  />
+                  <span>{RIVER_INFO.icon}</span>
+                  <span style={{ color: '#7dd3fc' }}>{RIVER_INFO.name}</span>
+                </div>
+                <div style={{ fontSize: 10, color: 'var(--parchment-muted)', marginTop: 2, lineHeight: 1.35 }}>
+                  {RIVER_INFO.rules.join(' • ')}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Dispatch mode banner with terrain-calculated ETA / block reason */}
       {dispatchMode !== 'none' && selectedNodeId && (
         <div
           style={{
@@ -712,24 +1119,46 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
             transform: 'translateX(-50%)',
             zIndex: 20,
             padding: '8px 16px',
-            borderRadius: 999,
-            background: dispatchMode === 'army' ? 'rgba(154, 52, 18, 0.94)' : 'rgba(20, 83, 45, 0.94)',
+            borderRadius: 14,
+            background:
+              previewRoute && !isRoutePlan(previewRoute)
+                ? 'rgba(127, 29, 29, 0.95)'
+                : dispatchMode === 'army'
+                  ? 'rgba(154, 52, 18, 0.94)'
+                  : 'rgba(20, 83, 45, 0.94)',
             border: '1px solid #f2cf7e',
             display: 'flex',
             alignItems: 'center',
             gap: 12,
             boxShadow: '0 8px 24px rgba(0,0,0,0.45)',
+            maxWidth: 640,
           }}
         >
-          <span style={{ fontSize: 13, fontWeight: 600 }}>
-            {dispatchMode === 'army'
-              ? `⚔️ Pilih node tujuan pasukan dari ${state.nodes[selectedNodeId]?.name}`
-              : `📦 Pilih node milikmu sebagai tujuan konvoi logistik`}
-          </span>
+          <div style={{ fontSize: 12, fontWeight: 600 }}>
+            <div>
+              {dispatchMode === 'army'
+                ? `⚔️ Pilih wilayah tujuan dari ${state.nodes[selectedNodeId]?.name.split(' (')[0]}`
+                : `📦 Pilih wilayah milikmu tujuan konvoi logistik`}
+            </div>
+            {previewRoute && isRoutePlan(previewRoute) && hoveredNode && (
+              <div style={{ fontSize: 11, color: '#fde68a', marginTop: 2 }}>
+                → {hoveredNode.name.split(' (')[0]} • Estimasi{' '}
+                <strong>{previewRoute.totalHours.toFixed(1)} jam</strong>
+                {previewRoute.segments[0]?.notes.length
+                  ? ` (${previewRoute.segments.flatMap((sg) => sg.notes).slice(0, 2).join(', ')})`
+                  : ''}
+              </div>
+            )}
+            {previewRoute && !isRoutePlan(previewRoute) && (
+              <div style={{ fontSize: 11, color: '#fecaca', marginTop: 2 }}>
+                ✖ {previewRoute.blockedReason}
+              </div>
+            )}
+          </div>
           <button
             onClick={onCancelDispatch}
             className="btn-ghost"
-            style={{ padding: '3px 10px', borderRadius: 999, fontSize: 12 }}
+            style={{ padding: '3px 10px', borderRadius: 999, fontSize: 12, flexShrink: 0 }}
           >
             Batal
           </button>
@@ -742,31 +1171,31 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
         style={{
           position: 'absolute',
           bottom: 14,
-          left: 196,
-          padding: '8px 12px',
+          left: 160,
+          padding: '6px 10px',
           borderRadius: 10,
           display: 'flex',
           alignItems: 'center',
-          gap: 14,
+          gap: 10,
           fontSize: 11,
           zIndex: 15,
         }}
       >
-        <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-          <span style={{ width: 9, height: 9, borderRadius: 99, background: '#22c55e', display: 'inline-block' }} />
-          Supply Aman
+        <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+          <span style={{ width: 8, height: 8, borderRadius: 99, background: '#22c55e', display: 'inline-block' }} />
+          Aman
         </span>
-        <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-          <span style={{ width: 9, height: 9, borderRadius: 99, background: '#eab308', display: 'inline-block' }} />
+        <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+          <span style={{ width: 8, height: 8, borderRadius: 99, background: '#eab308', display: 'inline-block' }} />
           Terancam
         </span>
-        <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-          <span style={{ width: 9, height: 9, borderRadius: 99, background: '#ef4444', display: 'inline-block' }} />
+        <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+          <span style={{ width: 8, height: 8, borderRadius: 99, background: '#ef4444', display: 'inline-block' }} />
           Terputus
         </span>
         <span style={{ color: 'var(--parchment-muted)' }}>|</span>
         <span style={{ color: 'var(--gold-bright)' }}>
-          {state.muson === 'barat' ? '💨 Muson Barat (→ Timur +35%)' : '💨 Muson Timur (← Barat +35%)'}
+          {state.muson === 'barat' ? '💨 Muson Barat (+35% →T)' : '💨 Muson Timur (+35% ←B)'}
         </span>
       </div>
 
@@ -782,17 +1211,39 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
             borderRadius: 10,
             fontSize: 12,
             zIndex: 15,
-            minWidth: 220,
+            minWidth: 245,
           }}
         >
-          <div style={{ fontWeight: 700, color: 'var(--gold-bright)' }}>{hoveredNode.name}</div>
-          <div style={{ color: 'var(--parchment-muted)', fontSize: 11, marginTop: 2 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+            <span style={{ fontWeight: 700, color: 'var(--gold-bright)' }}>{hoveredNode.name}</span>
+            <span
+              style={{
+                fontSize: 10,
+                padding: '1px 6px',
+                borderRadius: 6,
+                background: `${TERRAIN_DEFS[hoveredNode.terrain].color}33`,
+                border: `1px solid ${TERRAIN_DEFS[hoveredNode.terrain].color}88`,
+                color: '#f8fafc',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {TERRAIN_DEFS[hoveredNode.terrain].icon} {TERRAIN_DEFS[hoveredNode.terrain].name}
+            </span>
+          </div>
+          <div style={{ color: 'var(--parchment-muted)', fontSize: 11, marginTop: 3 }}>
             {hoveredFaction ? `${hoveredFaction.crest} ${hoveredFaction.name}` : 'Wilayah Netral'} •{' '}
             Garnisun {totalTroops(hoveredNode.garrison)} • Supply{' '}
             <strong style={{ color: SUPPLY_COLORS[hoveredNode.supplyStatus] }}>
               {hoveredNode.supplyStatus.toUpperCase()}
             </strong>
           </div>
+          {(hoveredNode.riverside || hoveredNode.coastal || hoveredNode.mountainPass) && (
+            <div style={{ display: 'flex', gap: 6, marginTop: 4, fontSize: 10, color: '#7dd3fc' }}>
+              {hoveredNode.riverside && <span>〰️ Tepi Sungai</span>}
+              {hoveredNode.coastal && <span>⚓ Pesisir</span>}
+              {hoveredNode.mountainPass && <span style={{ color: '#fde68a' }}>⛰️ Celah Gunung</span>}
+            </div>
+          )}
         </div>
       )}
 

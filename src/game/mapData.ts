@@ -1,4 +1,4 @@
-import { IslandRegion, MapEdge, MapNode, NodeType, ResourcePool } from './types';
+import { IslandRegion, MapEdge, MapNode, NodeType, ResourcePool, TerrainType } from './types';
 
 export const WORLD_WIDTH = 1800;
 export const WORLD_HEIGHT = 1012;
@@ -775,10 +775,92 @@ const RAW_EDGES: [string, string, 'darat' | 'sungai' | 'laut'][] = [
   ['n_cenderawasih', 'n_merauke', 'darat'],
 ];
 
+/** Dominant terrain per daerah, following real Nusantara geography (not random). */
+const NODE_TERRAIN: Record<
+  string,
+  { terrain: TerrainType; riverside?: boolean; mountainPass?: boolean }
+> = {
+  // Sumatra
+  n_kutaraja: { terrain: 'pesisir' },
+  n_pasai: { terrain: 'sawah' },
+  n_deli: { terrain: 'hutan_hujan' },
+  n_siak: { terrain: 'rawa', riverside: true },
+  n_pagaruyung: { terrain: 'pegunungan' },
+  n_jambi: { terrain: 'sawah', riverside: true },
+  n_palembang: { terrain: 'rawa', riverside: true },
+  n_lampung: { terrain: 'pesisir' },
+  // Jawa
+  n_banten: { terrain: 'pesisir' },
+  n_sunda_kelapa: { terrain: 'pesisir', riverside: true },
+  n_pakuan: { terrain: 'pegunungan', mountainPass: true },
+  n_cirebon: { terrain: 'pesisir' },
+  n_demak: { terrain: 'sawah' },
+  n_kotagede: { terrain: 'sawah' },
+  n_tuban: { terrain: 'pesisir' },
+  n_trowulan: { terrain: 'sawah', riverside: true },
+  n_surabaya: { terrain: 'pesisir', riverside: true },
+  n_tumapel: { terrain: 'savana' },
+  // Kalimantan
+  n_sambas: { terrain: 'pesisir', riverside: true },
+  n_sukadana: { terrain: 'hutan_hujan' },
+  n_barito: { terrain: 'hutan_hujan', riverside: true },
+  n_banjar: { terrain: 'rawa', riverside: true },
+  n_kutai: { terrain: 'hutan_hujan', riverside: true },
+  n_pasir: { terrain: 'pesisir' },
+  n_tarakan: { terrain: 'pesisir' },
+  // Bali & Nusa Tenggara
+  n_gelgel: { terrain: 'sawah' },
+  n_lombok: { terrain: 'savana' },
+  n_bima: { terrain: 'savana' },
+  n_flores: { terrain: 'savana' },
+  n_timor: { terrain: 'savana' },
+  // Sulawesi
+  n_palu: { terrain: 'hutan_hujan' },
+  n_manado: { terrain: 'pegunungan', mountainPass: true },
+  n_luwu: { terrain: 'pegunungan' },
+  n_makassar: { terrain: 'pesisir' },
+  n_bone: { terrain: 'sawah' },
+  n_buton: { terrain: 'pesisir' },
+  // Maluku & Papua
+  n_ternate: { terrain: 'pegunungan' },
+  n_tidore: { terrain: 'pegunungan' },
+  n_banda: { terrain: 'pesisir' },
+  n_ambon: { terrain: 'pesisir' },
+  n_raja_ampat: { terrain: 'pesisir' },
+  n_fakfak: { terrain: 'hutan_hujan' },
+  n_cenderawasih: { terrain: 'pegunungan' },
+  n_merauke: { terrain: 'rawa', riverside: true },
+};
+
+/** Land edges that cross a river (bridge = already bridged at season start). */
+const RIVER_CROSSINGS: [string, string, boolean][] = [
+  ['n_deli', 'n_siak', false],
+  ['n_pagaruyung', 'n_jambi', false],
+  ['n_palembang', 'n_lampung', false],
+  ['n_banten', 'n_sunda_kelapa', true],
+  ['n_sunda_kelapa', 'n_cirebon', false],
+  ['n_demak', 'n_tuban', false],
+  ['n_tuban', 'n_trowulan', false],
+  ['n_kotagede', 'n_trowulan', false],
+  ['n_trowulan', 'n_tumapel', false],
+  ['n_sukadana', 'n_barito', false],
+  ['n_barito', 'n_kutai', false],
+  ['n_banjar', 'n_pasir', false],
+  ['n_luwu', 'n_makassar', false],
+  ['n_fakfak', 'n_merauke', false],
+  ['n_cenderawasih', 'n_merauke', false],
+];
+
+const COASTAL_NODE_IDS = new Set<string>(
+  RAW_EDGES.filter((e) => e[2] === 'laut').flatMap((e) => [e[0], e[1]]),
+);
+
 export function buildInitialNodes(): Record<string, MapNode> {
   const nodes: Record<string, MapNode> = {};
   for (const s of SEED_NODES) {
     const isCap = Boolean(s.isCapital);
+    const tInfo = NODE_TERRAIN[s.id] ?? { terrain: 'sawah' as TerrainType };
+    const coastal = COASTAL_NODE_IDS.has(s.id);
     nodes[s.id] = {
       id: s.id,
       name: s.name,
@@ -794,13 +876,13 @@ export function buildInitialNodes(): Record<string, MapNode> {
         : { infanteri: 55, pemanah: 25, kavaleri: 10, meriam: 0, armada: 8 },
       morale: 95,
       buildings: isCap
-        ? { sawah: 2, lumbung: 2, barak: 1, benteng: 1, pelabuhan: 1 }
+        ? { sawah: 2, lumbung: 2, barak: 1, benteng: 1, pelabuhan: coastal ? 1 : 0 }
         : {
             sawah: s.type === 'lumbung' ? 2 : 1,
             lumbung: s.type === 'lumbung' ? 1 : 0,
             barak: 0,
             benteng: 0,
-            pelabuhan: s.type === 'pelabuhan' || s.type === 'garam' ? 1 : 0,
+            pelabuhan: coastal && (s.type === 'pelabuhan' || s.type === 'garam') ? 1 : 0,
           },
       baseProduction: s.prod,
       supplyStatus: s.ownerFactionId ? 'aman' : 'terputus',
@@ -808,6 +890,11 @@ export function buildInitialNodes(): Record<string, MapNode> {
       besiegedByFactionId: null,
       siegeProgress: 0,
       rebellionRisk: 0,
+      terrain: tInfo.terrain,
+      riverside: Boolean(tInfo.riverside),
+      coastal,
+      mountainPass: Boolean(tInfo.mountainPass),
+      encampHours: 0,
     };
   }
   return nodes;
@@ -820,12 +907,20 @@ export function buildMapEdges(nodes: Record<string, MapNode>): MapEdge[] {
     const dx = a.x - b.x;
     const dy = a.y - b.y;
     const dist = Math.max(40, Math.round(Math.hypot(dx, dy)));
+    const crossing =
+      type === 'darat'
+        ? RIVER_CROSSINGS.find(
+            ([x, y]) => (x === from && y === to) || (x === to && y === from),
+          )
+        : undefined;
     return {
       id: `e_${idx}_${from}_${to}`,
       from,
       to,
       type,
       distance: dist,
+      riverCrossing: Boolean(crossing),
+      bridge: crossing ? crossing[2] : false,
     };
   });
 }

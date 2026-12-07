@@ -24,6 +24,14 @@ export type NodeType =
 
 export type EdgeType = 'darat' | 'sungai' | 'laut';
 
+export type TerrainType =
+  | 'savana'
+  | 'hutan_hujan'
+  | 'sawah'
+  | 'pegunungan'
+  | 'rawa'
+  | 'pesisir';
+
 export type SupplyStatus = 'aman' | 'terancam' | 'terputus';
 
 export type BuildingType = 'sawah' | 'lumbung' | 'barak' | 'benteng' | 'pelabuhan';
@@ -95,6 +103,11 @@ export interface MapNode {
   besiegedByFactionId: string | null;
   siegeProgress: number;
   rebellionRisk: number;
+  terrain: TerrainType;
+  riverside: boolean;
+  coastal: boolean;
+  mountainPass: boolean;
+  encampHours: number;
 }
 
 export interface MapEdge {
@@ -103,6 +116,8 @@ export interface MapEdge {
   to: string;
   type: EdgeType;
   distance: number;
+  riverCrossing: boolean;
+  bridge: boolean;
 }
 
 export interface MovingForce {
@@ -179,7 +194,9 @@ export type DisasterType =
   | 'gempa_bumi'
   | 'tsunami'
   | 'badai_laut'
-  | 'kemarau_panjang';
+  | 'kemarau_panjang'
+  | 'kebakaran_rumput'
+  | 'banjir_sungai';
 
 export interface ActiveDisaster {
   id: string;
