@@ -1,8 +1,19 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Crown, Globe, Handshake, Home, Shield, Sparkles } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  Compass,
+  Crown,
+  Globe,
+  Handshake,
+  Home,
+  ScrollText,
+  Shield,
+} from 'lucide-react';
 import { BattlePreviewModal } from './components/BattlePreviewModal';
 import { DiplomacyPrasastiModal } from './components/DiplomacyPrasastiModal';
 import { FactionSelectScreen } from './components/FactionSelectScreen';
+import { ModalDialog } from './components/ModalDialog';
 import { MusyawarahModal } from './components/MusyawarahModal';
 import { NodeInspector } from './components/NodeInspector';
 import { PlacementConfirmPanel } from './components/PlacementConfirmPanel';
@@ -107,12 +118,32 @@ export function App() {
     toastTimerRef.current = window.setTimeout(() => setToast(null), 4200);
   };
 
-  const handleToggleMute = () => {
-    const next = !muted;
-    setMuted(next);
-    setSoundMuted(next);
-    if (!next) playClick();
-  };
+  const handleToggleMute = useCallback(() => {
+    setMuted((prev) => {
+      const next = !prev;
+      setSoundMuted(next);
+      if (!next) playClick();
+      return next;
+    });
+  }, []);
+
+  const handleChangeSpeed = useCallback((speed: 0 | 1 | 60 | 360) => {
+    setGameState((s) => (s ? { ...s, speed } : s));
+  }, []);
+
+  const handleToggleSupply = useCallback(() => {
+    setShowSupplyOverlay((v) => !v);
+  }, []);
+
+  const handleOpenMusyawarah = useCallback(() => {
+    playClick();
+    setOpenModal('musyawarah');
+  }, []);
+
+  const handleOpenDiplomacy = useCallback(() => {
+    playClick();
+    setOpenModal('diplomasi');
+  }, []);
 
   // New game enters placement phase first (no ticks yet)
   const handleStartSeason = (factionId: string) => {
@@ -472,7 +503,7 @@ export function App() {
                 gap: 6,
               }}
             >
-              <Sparkles size={15} />
+              <Compass size={15} aria-hidden="true" />
               Pilih Otomatis
             </button>
             <button
@@ -500,21 +531,15 @@ export function App() {
             showSupplyOverlay={showSupplyOverlay}
             muted={muted}
             onToggleMute={handleToggleMute}
-            onChangeSpeed={(speed) => setGameState((s) => (s ? { ...s, speed } : s))}
+            onChangeSpeed={handleChangeSpeed}
             onJumpToSiege={() => {
               playClick();
               setGameState((s) => (s ? advanceToNextSiegeWindow(s) : s));
               showToast('Waktu dipercepat ke Siege Window (19.00 WIB)!');
             }}
-            onToggleSupply={() => setShowSupplyOverlay((v) => !v)}
-            onOpenMusyawarah={() => {
-              playClick();
-              setOpenModal('musyawarah');
-            }}
-            onOpenDiplomacy={() => {
-              playClick();
-              setOpenModal('diplomasi');
-            }}
+            onToggleSupply={handleToggleSupply}
+            onOpenMusyawarah={handleOpenMusyawarah}
+            onOpenDiplomacy={handleOpenDiplomacy}
             onUpgradeTier={() => handleActionResult(upgradeFactionTier(gameState), playUpgrade)}
             onFocusDisaster={(nid) => {
               const targetNode = gameState.nodes[nid];
@@ -703,15 +728,16 @@ export function App() {
         {/* Latest chronicle notification pill */}
         {(toast || (!isPlacementPhase && latestNotif)) && (
           <div
-            className="panel-surface"
+            role={toast ? 'alert' : 'status'}
+            aria-live={toast ? 'assertive' : 'polite'}
+            className={`panel-surface world-toast-pill ${viewMode === 'village' ? 'world-toast-pill--village' : ''}`}
             style={{
-              position: 'absolute',
-              top: viewMode === 'village' ? 76 : 12,
-              left: viewMode === 'village' ? 14 : 440,
-              maxWidth: viewMode === 'village' ? 420 : 380,
               padding: '8px 12px',
               borderRadius: 10,
               fontSize: 12,
+              display: 'flex',
+              alignItems: 'center',
+              gap: 7,
               borderColor: toast
                 ? '#f87171'
                 : latestNotif?.tone === 'danger'
@@ -719,14 +745,21 @@ export function App() {
                   : latestNotif?.tone === 'success'
                     ? '#22c55e'
                     : 'var(--border-gold)',
-              zIndex: 18,
             }}
           >
-            {toast
-              ? `⚠️ ${toast}`
-              : latestNotif
-                ? `📜 [H${latestNotif.day} ${String(latestNotif.hour).padStart(2, '0')}:00] ${latestNotif.text}`
-                : null}
+            {toast ? (
+              <>
+                <AlertTriangle size={14} color="#fca5a5" style={{ flexShrink: 0 }} aria-hidden="true" />
+                <span>{toast}</span>
+              </>
+            ) : latestNotif ? (
+              <>
+                <ScrollText size={14} color="var(--gold-bright)" style={{ flexShrink: 0 }} aria-hidden="true" />
+                <span>
+                  [H{latestNotif.day} {String(latestNotif.hour).padStart(2, '0')}:00] {latestNotif.text}
+                </span>
+              </>
+            ) : null}
           </div>
         )}
 
@@ -830,22 +863,16 @@ export function App() {
 
       {/* Mandala Choice Dialog when defeating a rival capital */}
       {!isPlacementPhase && gameState?.pendingMandalaChoice && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            background: 'rgba(4, 15, 13, 0.85)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: 20,
-            zIndex: 60,
-          }}
+        <ModalDialog
+          ariaLabelledBy="mandala-choice-title"
+          dismissible={false}
+          zIndex={60}
+          backdropBackground="rgba(4, 15, 13, 0.85)"
         >
-          <div className="panel-surface" style={{ maxWidth: 520, borderRadius: 16, padding: 24 }}>
+          <div className="panel-surface" style={{ maxWidth: 520, width: '100%', borderRadius: 16, padding: 24 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, color: 'var(--gold-bright)', marginBottom: 8 }}>
-              <Handshake size={24} />
-              <h2 className="font-display" style={{ margin: 0, fontSize: 22 }}>
+              <Handshake size={24} aria-hidden="true" />
+              <h2 id="mandala-choice-title" className="font-display" style={{ margin: 0, fontSize: 22 }}>
                 Keputusan Mandala: {FACTIONS_BY_ID[gameState.pendingMandalaChoice.defeatedFactionId]?.name}
               </h2>
             </div>
@@ -855,11 +882,12 @@ export function App() {
             </p>
             <div style={{ display: 'grid', gap: 10, marginTop: 16 }}>
               <button
+                type="button"
                 onClick={() => setGameState((s) => (s ? chooseMandalaOutcome(s, 'vassal') : s))}
                 className="btn-gold"
                 style={{ padding: 12, borderRadius: 10, textAlign: 'left', display: 'flex', gap: 10, alignItems: 'center' }}
               >
-                <Crown size={20} />
+                <Crown size={20} aria-hidden="true" />
                 <div>
                   <div style={{ fontWeight: 700, fontSize: 14 }}>Jadikan Vassal Mandala (Direkomendasikan)</div>
                   <div style={{ fontSize: 11, opacity: 0.85 }}>
@@ -868,11 +896,12 @@ export function App() {
                 </div>
               </button>
               <button
+                type="button"
                 onClick={() => setGameState((s) => (s ? chooseMandalaOutcome(s, 'annex') : s))}
                 className="btn-ghost"
                 style={{ padding: 12, borderRadius: 10, textAlign: 'left', display: 'flex', gap: 10, alignItems: 'center' }}
               >
-                <Shield size={20} />
+                <Shield size={20} aria-hidden="true" />
                 <div>
                   <div style={{ fontWeight: 700, fontSize: 14 }}>Kuasai Langsung Wilayahnya</div>
                   <div style={{ fontSize: 11, color: 'var(--parchment-muted)' }}>
@@ -882,28 +911,22 @@ export function App() {
               </button>
             </div>
           </div>
-        </div>
+        </ModalDialog>
       )}
 
       {/* Season Victory Modal */}
       {!isPlacementPhase && gameState?.winnerFactionId && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            background: 'rgba(4, 15, 13, 0.88)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: 20,
-            zIndex: 70,
-          }}
+        <ModalDialog
+          ariaLabelledBy="season-victory-title"
+          onClose={() => setGameState(null)}
+          zIndex={70}
+          backdropBackground="rgba(4, 15, 13, 0.88)"
         >
-          <div className="panel-surface" style={{ maxWidth: 480, borderRadius: 16, padding: 28, textAlign: 'center' }}>
-            <div style={{ fontSize: 42, marginBottom: 8 }}>
+          <div className="panel-surface" style={{ maxWidth: 480, width: '100%', borderRadius: 16, padding: 28, textAlign: 'center' }}>
+            <div style={{ fontSize: 42, marginBottom: 8 }} aria-hidden="true">
               {FACTIONS_BY_ID[gameState.winnerFactionId]?.crest}
             </div>
-            <h2 className="font-display" style={{ margin: 0, fontSize: 26, color: 'var(--gold-bright)' }}>
+            <h2 id="season-victory-title" className="font-display" style={{ margin: 0, fontSize: 26, color: 'var(--gold-bright)' }}>
               Hegemoni Nusantara Tercapai!
             </h2>
             <p style={{ fontSize: 14, color: 'var(--parchment)', lineHeight: 1.6 }}>
@@ -911,6 +934,7 @@ export function App() {
               <strong>Candi Agung</strong> pada Hari {gameState.day} dan dinobatkan sebagai pemenang Season 1!
             </p>
             <button
+              type="button"
               onClick={() => setGameState(null)}
               className="btn-gold"
               style={{ marginTop: 12, padding: '10px 20px', borderRadius: 10, fontSize: 14 }}
@@ -918,7 +942,7 @@ export function App() {
               Mulai Season Baru / Pilih Fraksi Lain
             </button>
           </div>
-        </div>
+        </ModalDialog>
       )}
     </div>
   );

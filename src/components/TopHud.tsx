@@ -1,15 +1,25 @@
 import React from 'react';
 import {
+  ChevronsRight,
+  Coins,
   Crown,
+  Droplets,
   FastForward,
+  Flame,
+  Hammer,
   Landmark,
+  Leaf,
   Pause,
   Play,
+  Radio,
   ScrollText,
   ShieldAlert,
-  Sparkles,
+  SkipForward,
+  Swords,
+  Trees,
   Volume2,
   VolumeX,
+  Wheat,
   Wind,
 } from 'lucide-react';
 import { TIER_REQUIREMENTS } from '../game/engine';
@@ -32,16 +42,21 @@ interface TopHudProps {
   onFocusDisaster: (nodeId: string) => void;
 }
 
-const RES_META: { key: ResourceType; label: string; icon: string }[] = [
-  { key: 'beras', label: 'Beras', icon: '🌾' },
-  { key: 'kayu', label: 'Jati', icon: '🪵' },
-  { key: 'besi', label: 'Besi', icon: '⚒️' },
-  { key: 'garam', label: 'Garam', icon: '🧂' },
-  { key: 'rempah', label: 'Rempah', icon: '🌿' },
-  { key: 'emas', label: 'Emas', icon: '🪙' },
+const RES_META: {
+  key: ResourceType;
+  label: string;
+  Icon: React.FC<{ size?: number; color?: string; 'aria-hidden'?: boolean }>;
+  color: string;
+}[] = [
+  { key: 'beras', label: 'Beras', Icon: Wheat, color: '#fde047' },
+  { key: 'kayu', label: 'Jati', Icon: Trees, color: '#86efac' },
+  { key: 'besi', label: 'Besi', Icon: Hammer, color: '#cbd5e1' },
+  { key: 'garam', label: 'Garam', Icon: Droplets, color: '#bae6fd' },
+  { key: 'rempah', label: 'Rempah', Icon: Leaf, color: '#4ade80' },
+  { key: 'emas', label: 'Emas', Icon: Coins, color: '#f2cf7e' },
 ];
 
-export const TopHud: React.FC<TopHudProps> = ({
+export const TopHud: React.FC<TopHudProps> = React.memo(({
   state,
   viewMode,
   showSupplyOverlay,
@@ -128,8 +143,8 @@ export const TopHud: React.FC<TopHudProps> = ({
                 </button>
               )}
               {faction.candiAgungActive && (
-                <span style={{ color: '#fde047', fontWeight: 700 }}>
-                  🏛 Candi Agung {Math.floor(faction.candiAgungProgress)}%
+                <span style={{ color: '#fde047', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                  <Landmark size={12} aria-hidden="true" /> Candi Agung {Math.floor(faction.candiAgungProgress)}%
                 </span>
               )}
             </div>
@@ -190,6 +205,7 @@ export const TopHud: React.FC<TopHudProps> = ({
 
           {state.activeDisasters.length > 0 && (
             <button
+              type="button"
               onClick={() => onFocusDisaster(state.activeDisasters[0].nodeId)}
               style={{
                 padding: '4px 10px',
@@ -199,10 +215,14 @@ export const TopHud: React.FC<TopHudProps> = ({
                 fontSize: 11,
                 fontWeight: 700,
                 color: '#fed7aa',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
               }}
+              aria-label={`Fokus ke ${state.activeDisasters.length} bencana aktif`}
               title="Klik untuk melihat wilayah terdampak bencana"
             >
-              🌋 {state.activeDisasters.length} Bencana Aktif
+              <Flame size={13} aria-hidden="true" /> {state.activeDisasters.length} Bencana Aktif
             </button>
           )}
         </div>
@@ -210,6 +230,8 @@ export const TopHud: React.FC<TopHudProps> = ({
         {/* Speed Controls + Main Modals */}
         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
           <div
+            role="group"
+            aria-label="Kecepatan simulasi"
             style={{
               display: 'flex',
               background: 'rgba(0,0,0,0.28)',
@@ -220,16 +242,20 @@ export const TopHud: React.FC<TopHudProps> = ({
           >
             {(
               [
-                { s: 0, label: '⏸', icon: <Pause size={12} /> },
-                { s: 1, label: '1x', icon: <Play size={12} /> },
-                { s: 60, label: '60x', icon: <FastForward size={12} /> },
-                { s: 360, label: '360x', icon: <Sparkles size={12} /> },
+                { s: 0, label: '', ariaLabel: 'Jeda simulasi', icon: <Pause size={12} aria-hidden="true" /> },
+                { s: 1, label: '1x', ariaLabel: 'Kecepatan normal 1x', icon: <Play size={12} aria-hidden="true" /> },
+                { s: 60, label: '60x', ariaLabel: 'Kecepatan cepat 60x', icon: <FastForward size={12} aria-hidden="true" /> },
+                { s: 360, label: '360x', ariaLabel: 'Kecepatan sangat cepat 360x', icon: <ChevronsRight size={13} aria-hidden="true" /> },
               ] as const
             ).map((btn) => {
               const active = state.speed === btn.s;
               return (
                 <button
                   key={btn.s}
+                  type="button"
+                  aria-label={btn.ariaLabel}
+                  aria-pressed={active}
+                  title={btn.ariaLabel}
                   onClick={() => onChangeSpeed(btn.s)}
                   style={{
                     padding: '4px 8px',
@@ -245,7 +271,7 @@ export const TopHud: React.FC<TopHudProps> = ({
                   }}
                 >
                   {btn.icon}
-                  {btn.label !== '⏸' && btn.label}
+                  {btn.label}
                 </button>
               );
             })}
@@ -253,18 +279,28 @@ export const TopHud: React.FC<TopHudProps> = ({
 
           {!state.isSiegeWindow && (
             <button
+              type="button"
               onClick={onJumpToSiege}
               className="btn-ghost"
-              style={{ padding: '5px 9px', borderRadius: 8, fontSize: 11 }}
-              title="Lompat waktu untuk uji Siege Window 19.00 WIB"
+              style={{
+                padding: '5px 9px',
+                borderRadius: 8,
+                fontSize: 11,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+              }}
+              title="Percepat waktu ke Siege Window (19.00 WIB)"
             >
-              ⏭ 19:00 Siege
+              <SkipForward size={13} aria-hidden="true" /> 19:00 Siege
             </button>
           )}
 
           {viewMode === 'world' && (
             <button
+              type="button"
               onClick={onToggleSupply}
+              aria-pressed={showSupplyOverlay}
               className="btn-ghost"
               style={{
                 padding: '5px 9px',
@@ -272,13 +308,18 @@ export const TopHud: React.FC<TopHudProps> = ({
                 fontSize: 11,
                 borderColor: showSupplyOverlay ? '#22c55e' : undefined,
                 color: showSupplyOverlay ? '#86efac' : undefined,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
               }}
             >
-              {showSupplyOverlay ? '🟢 Supply ON' : 'Supply OFF'}
+              <Radio size={13} aria-hidden="true" color={showSupplyOverlay ? '#22c55e' : undefined} />
+              {showSupplyOverlay ? 'Supply ON' : 'Supply OFF'}
             </button>
           )}
 
           <button
+            type="button"
             onClick={onOpenMusyawarah}
             className="btn-gold"
             style={{
@@ -290,11 +331,12 @@ export const TopHud: React.FC<TopHudProps> = ({
               gap: 5,
             }}
           >
-            <Landmark size={14} />
+            <Landmark size={14} aria-hidden="true" />
             Balai Musyawarah {activeVotingCount > 0 ? `(${activeVotingCount})` : ''}
           </button>
 
           <button
+            type="button"
             onClick={onOpenDiplomacy}
             className="btn-ghost"
             style={{
@@ -307,17 +349,25 @@ export const TopHud: React.FC<TopHudProps> = ({
               borderColor: activeWarsCount > 0 ? '#f87171' : undefined,
             }}
           >
-            <ScrollText size={14} />
-            Diplomasi & Prasasti {activeWarsCount > 0 ? `⚔${activeWarsCount}` : ''}
+            <ScrollText size={14} aria-hidden="true" />
+            Diplomasi & Prasasti
+            {activeWarsCount > 0 && (
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2, color: '#fca5a5', fontWeight: 700 }}>
+                <Swords size={12} aria-hidden="true" /> {activeWarsCount}
+              </span>
+            )}
           </button>
 
           <button
+            type="button"
             onClick={onToggleMute}
             className="btn-ghost"
-            title={muted ? 'Nyalakan Suara Gamelan' : 'Bisukan Suara'}
+            aria-label={muted ? 'Nyalakan suara gamelan' : 'Bisukan suara'}
+            aria-pressed={muted}
+            title={muted ? 'Nyalakan suara gamelan' : 'Bisukan suara'}
             style={{ padding: '5px 8px', borderRadius: 8, display: 'flex', alignItems: 'center' }}
           >
-            {muted ? <VolumeX size={14} color="#fca5a5" /> : <Volume2 size={14} color="#86efac" />}
+            {muted ? <VolumeX size={14} color="#fca5a5" aria-hidden="true" /> : <Volume2 size={14} color="#86efac" aria-hidden="true" />}
           </button>
         </div>
       </div>
@@ -353,7 +403,7 @@ export const TopHud: React.FC<TopHudProps> = ({
                   fontSize: 12,
                 }}
               >
-                <span>{r.icon}</span>
+                <r.Icon size={13} color={r.color} aria-hidden={true} />
                 <span style={{ color: 'var(--parchment-muted)' }}>{r.label}:</span>
                 <strong style={{ color: '#fff' }}>{val}</strong>
                 <span
@@ -381,4 +431,4 @@ export const TopHud: React.FC<TopHudProps> = ({
       </div>
     </header>
   );
-};
+});

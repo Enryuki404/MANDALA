@@ -149,8 +149,15 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
             </strong>
           </div>
         </div>
-        <button onClick={onClose} className="btn-ghost" style={{ padding: 5, borderRadius: 7 }}>
-          <X size={15} />
+        <button
+          type="button"
+          onClick={onClose}
+          className="btn-ghost"
+          aria-label="Tutup panel wilayah"
+          title="Tutup panel wilayah"
+          style={{ padding: 5, borderRadius: 7 }}
+        >
+          <X size={15} aria-hidden="true" />
         </button>
       </div>
 

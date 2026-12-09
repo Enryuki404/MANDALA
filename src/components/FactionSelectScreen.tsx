@@ -29,6 +29,7 @@ export const FactionSelectScreen: React.FC<FactionSelectScreenProps> = ({
   const savedFaction = savedGame ? FACTIONS_BY_ID[savedGame.playerFactionId] : null;
   const [regionFilter, setRegionFilter] = useState<'Semua' | IslandRegion>('Semua');
   const [selectedId, setSelectedId] = useState<string>('singasari');
+  const [confirmClear, setConfirmClear] = useState<boolean>(false);
 
   const filtered = useMemo(
     () =>
@@ -71,7 +72,7 @@ export const FactionSelectScreen: React.FC<FactionSelectScreenProps> = ({
               marginBottom: 10,
             }}
           >
-            PROTOTIPE PLAYABLE MVP • 18 FRAKSI NUSANTARA
+            SEASON 1 • 18 FRAKSI NUSANTARA
           </div>
           <h1
             className="font-display"
@@ -119,8 +120,9 @@ export const FactionSelectScreen: React.FC<FactionSelectScreenProps> = ({
               </div>
             </div>
 
-            <div style={{ display: 'flex', gap: 8 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <button
+                type="button"
                 onClick={onResumeSaved}
                 className="btn-gold pulse-gold"
                 style={{
@@ -132,16 +134,57 @@ export const FactionSelectScreen: React.FC<FactionSelectScreenProps> = ({
                   gap: 6,
                 }}
               >
-                <PlayCircle size={16} /> Lanjutkan Permainan
+                <PlayCircle size={16} aria-hidden="true" /> Lanjutkan Permainan
               </button>
-              <button
-                onClick={onClearSaved}
-                className="btn-ghost"
-                title="Hapus simpanan lama"
-                style={{ padding: '10px 12px', borderRadius: 10 }}
-              >
-                <Trash2 size={15} />
-              </button>
+              {confirmClear ? (
+                <div
+                  role="group"
+                  aria-label="Konfirmasi hapus progres tersimpan"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    padding: '4px 8px',
+                    borderRadius: 10,
+                    background: 'rgba(185, 28, 28, 0.22)',
+                    border: '1px solid #f87171',
+                  }}
+                >
+                  <span style={{ fontSize: 11.5, color: '#fecaca', fontWeight: 600 }}>
+                    Hapus progres?
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmClear(false);
+                      onClearSaved();
+                    }}
+                    className="btn-crimson"
+                    style={{ padding: '5px 10px', borderRadius: 7, fontSize: 11.5 }}
+                  >
+                    Ya, Hapus
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClear(false)}
+                    className="btn-ghost"
+                    style={{ padding: '5px 9px', borderRadius: 7, fontSize: 11.5 }}
+                  >
+                    Batal
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmClear(true)}
+                  className="btn-ghost"
+                  aria-label="Hapus progres tersimpan"
+                  title="Hapus progres tersimpan"
+                  style={{ padding: '10px 12px', borderRadius: 10 }}
+                >
+                  <Trash2 size={15} aria-hidden="true" />
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -179,14 +222,7 @@ export const FactionSelectScreen: React.FC<FactionSelectScreenProps> = ({
         </div>
 
         {/* Main split grid */}
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: 'minmax(0, 1.5fr) minmax(320px, 1fr)',
-            gap: 20,
-            alignItems: 'start',
-          }}
-        >
+        <div className="faction-split-grid">
           {/* Factions Cards */}
           <div
             style={{

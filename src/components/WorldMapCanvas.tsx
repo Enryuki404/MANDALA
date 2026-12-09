@@ -2372,12 +2372,14 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
                 </div>
               </div>
               <button
+                type="button"
                 onClick={() => setShowLegend(false)}
                 className="btn-ghost"
                 style={{ padding: 4, borderRadius: 6 }}
-                title="Tutup Legenda"
+                aria-label="Tutup legenda terrain"
+                title="Tutup legenda terrain"
               >
-                <X size={13} />
+                <X size={13} aria-hidden="true" />
               </button>
             </div>
 
@@ -2645,17 +2647,18 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
       {/* Active Marches HUD */}
       {playerForces.length > 0 && (
         <div
-          className="panel-surface"
+          className="panel-surface map-shift-control"
           style={{
             position: 'absolute',
             bottom: 58,
-            right: selectedNodeId ? 356 : 16,
+            right: 16,
             width: 240,
             padding: '8px 10px',
             borderRadius: 10,
             fontSize: 11,
             zIndex: 15,
-            transition: 'right 0.15s ease',
+            transform: selectedNodeId ? 'translateX(-340px)' : 'translateX(0)',
+            transition: 'transform 0.15s ease',
           }}
         >
           <div style={{ fontWeight: 700, color: 'var(--gold-bright)', marginBottom: 6 }}>
@@ -2695,31 +2698,37 @@ export const WorldMapCanvas: React.FC<WorldMapCanvasProps> = ({
 
       {/* Zoom buttons */}
       <div
+        className="map-shift-control"
         style={{
           position: 'absolute',
           bottom: 14,
-          right: selectedNodeId ? 356 : 16,
+          right: 16,
           display: 'flex',
           gap: 6,
           zIndex: 15,
-          transition: 'right 0.15s ease',
+          transform: selectedNodeId ? 'translateX(-340px)' : 'translateX(0)',
+          transition: 'transform 0.15s ease',
         }}
       >
         <button
+          type="button"
           onClick={() => handleZoomButton(1.15)}
           className="btn-ghost"
-          title="Perbesar Peta"
+          aria-label="Perbesar peta"
+          title="Perbesar peta"
           style={{ padding: 8, borderRadius: 8 }}
         >
-          <ZoomIn size={16} />
+          <ZoomIn size={16} aria-hidden="true" />
         </button>
         <button
+          type="button"
           onClick={() => handleZoomButton(0.85)}
           className="btn-ghost"
-          title="Perkecil Peta"
+          aria-label="Perkecil peta"
+          title="Perkecil peta"
           style={{ padding: 8, borderRadius: 8 }}
         >
-          <ZoomOut size={16} />
+          <ZoomOut size={16} aria-hidden="true" />
         </button>
         <button
           onClick={() => focusPlayerTerritory(LAYER_TRANSITION_MS)}

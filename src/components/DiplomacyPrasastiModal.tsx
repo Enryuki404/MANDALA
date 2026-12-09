@@ -3,6 +3,7 @@ import { RefreshCw, ScrollText, ShieldAlert, Swords, X } from 'lucide-react';
 import { CASUS_BELLI_LABELS, getFactionNodes, getRelation } from '../game/engine';
 import { FACTIONS, FACTIONS_BY_ID } from '../game/factions';
 import { GameState } from '../game/types';
+import { ModalDialog } from './ModalDialog';
 
 interface DiplomacyPrasastiModalProps {
   state: GameState;
@@ -24,19 +25,7 @@ export const DiplomacyPrasastiModal: React.FC<DiplomacyPrasastiModalProps> = ({
   );
 
   return (
-    <div
-      style={{
-        position: 'fixed',
-        inset: 0,
-        background: 'rgba(4, 15, 13, 0.78)',
-        backdropFilter: 'blur(4px)',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        padding: 20,
-        zIndex: 50,
-      }}
-    >
+    <ModalDialog ariaLabelledBy="diplomasi-modal-title" onClose={onClose} zIndex={50}>
       <div
         className="panel-surface"
         style={{
@@ -63,7 +52,11 @@ export const DiplomacyPrasastiModal: React.FC<DiplomacyPrasastiModalProps> = ({
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <ScrollText size={20} color="var(--gold-bright)" />
             <div>
-              <h2 className="font-display" style={{ margin: 0, fontSize: 19, color: 'var(--gold-bright)' }}>
+              <h2
+                id="diplomasi-modal-title"
+                className="font-display"
+                style={{ margin: 0, fontSize: 19, color: 'var(--gold-bright)' }}
+              >
                 Diplomasi 18 Fraksi & Prasasti Publik
               </h2>
               <div style={{ fontSize: 11, color: 'var(--parchment-muted)' }}>
@@ -87,8 +80,15 @@ export const DiplomacyPrasastiModal: React.FC<DiplomacyPrasastiModalProps> = ({
             >
               <RefreshCw size={13} /> Ganti Fraksi / Reset Season
             </button>
-            <button onClick={onClose} className="btn-ghost" style={{ padding: 6, borderRadius: 8 }}>
-              <X size={16} />
+            <button
+              type="button"
+              onClick={onClose}
+              className="btn-ghost"
+              aria-label="Tutup Diplomasi & Prasasti"
+              title="Tutup Diplomasi & Prasasti"
+              style={{ padding: 6, borderRadius: 8 }}
+            >
+              <X size={16} aria-hidden="true" />
             </button>
           </div>
         </div>
@@ -299,6 +299,6 @@ export const DiplomacyPrasastiModal: React.FC<DiplomacyPrasastiModalProps> = ({
           )}
         </div>
       </div>
-    </div>
+    </ModalDialog>
   );
 };

@@ -4,6 +4,7 @@ import { BattlePreview, totalTroops } from '../game/engine';
 import { FACTIONS_BY_ID } from '../game/factions';
 import { TERRAIN_DEFS } from '../game/terrain';
 import { GameState } from '../game/types';
+import { ModalDialog } from './ModalDialog';
 
 interface BattlePreviewModalProps {
   state: GameState;
@@ -32,19 +33,11 @@ export const BattlePreviewModal: React.FC<BattlePreviewModalProps> = ({
   const blocked = Boolean(preview.blockedReason);
 
   return (
-    <div
-      style={{
-        position: 'fixed',
-        inset: 0,
-        background: 'rgba(2, 10, 8, 0.78)',
-        backdropFilter: 'blur(4px)',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        zIndex: 60,
-        padding: 16,
-      }}
-      onClick={onCancel}
+    <ModalDialog
+      ariaLabelledBy="battle-preview-title"
+      onClose={onCancel}
+      zIndex={60}
+      backdropBackground="rgba(2, 10, 8, 0.78)"
     >
       <div
         className="panel-surface"
@@ -57,7 +50,6 @@ export const BattlePreviewModal: React.FC<BattlePreviewModalProps> = ({
           border: '1px solid var(--border-gold)',
           boxShadow: '0 24px 60px rgba(0,0,0,0.65)',
         }}
-        onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
         <div
@@ -73,8 +65,12 @@ export const BattlePreviewModal: React.FC<BattlePreviewModalProps> = ({
             <div style={{ fontSize: 10.5, color: 'var(--gold)', fontWeight: 700, textTransform: 'uppercase' }}>
               Pratinjau Pertempuran & Modifier Terrain
             </div>
-            <h3 className="font-display" style={{ margin: '3px 0 0', fontSize: 19, color: 'var(--gold-bright)' }}>
-              {fromNode.name.split(' (')[0]} ⚔️ {toNode.name}
+            <h3
+              id="battle-preview-title"
+              className="font-display"
+              style={{ margin: '3px 0 0', fontSize: 19, color: 'var(--gold-bright)' }}
+            >
+              {fromNode.name.split(' (')[0]} vs {toNode.name}
             </h3>
             <div style={{ fontSize: 11.5, color: 'var(--parchment-muted)', marginTop: 4, display: 'flex', gap: 10, flexWrap: 'wrap' }}>
               <span>
@@ -90,8 +86,15 @@ export const BattlePreviewModal: React.FC<BattlePreviewModalProps> = ({
               )}
             </div>
           </div>
-          <button onClick={onCancel} className="btn-ghost" style={{ padding: 6, borderRadius: 8 }}>
-            <X size={16} />
+          <button
+            type="button"
+            onClick={onCancel}
+            className="btn-ghost"
+            aria-label="Tutup pratinjau pertempuran"
+            title="Tutup pratinjau pertempuran"
+            style={{ padding: 6, borderRadius: 8 }}
+          >
+            <X size={16} aria-hidden="true" />
           </button>
         </div>
 
@@ -147,14 +150,7 @@ export const BattlePreviewModal: React.FC<BattlePreviewModalProps> = ({
         )}
 
         {/* Two-column Attacker vs Defender modifier comparison */}
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: '1fr 1fr',
-            gap: 12,
-            marginTop: 14,
-          }}
-        >
+        <div className="battle-compare-grid" style={{ marginTop: 14 }}>
           {/* Attacker */}
           <div
             style={{
@@ -313,6 +309,6 @@ export const BattlePreviewModal: React.FC<BattlePreviewModalProps> = ({
           </div>
         </div>
       </div>
-    </div>
+    </ModalDialog>
   );
 };

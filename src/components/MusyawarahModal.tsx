@@ -3,6 +3,7 @@ import { Check, Landmark, ThumbsDown, ThumbsUp, X } from 'lucide-react';
 import { CASUS_BELLI_LABELS } from '../game/engine';
 import { FACTIONS, FACTIONS_BY_ID } from '../game/factions';
 import { CasusBelli, GameState, ProposalType } from '../game/types';
+import { ModalDialog } from './ModalDialog';
 
 interface MusyawarahModalProps {
   state: GameState;
@@ -34,19 +35,7 @@ export const MusyawarahModal: React.FC<MusyawarahModalProps> = ({
   const playerProposals = state.proposals.filter((p) => p.factionId === state.playerFactionId);
 
   return (
-    <div
-      style={{
-        position: 'fixed',
-        inset: 0,
-        background: 'rgba(4, 15, 13, 0.78)',
-        backdropFilter: 'blur(4px)',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        padding: 20,
-        zIndex: 50,
-      }}
-    >
+    <ModalDialog ariaLabelledBy="musyawarah-modal-title" onClose={onClose} zIndex={50}>
       <div
         className="panel-surface"
         style={{
@@ -73,7 +62,11 @@ export const MusyawarahModal: React.FC<MusyawarahModalProps> = ({
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <Landmark size={20} color="var(--gold-bright)" />
             <div>
-              <h2 className="font-display" style={{ margin: 0, fontSize: 19, color: 'var(--gold-bright)' }}>
+              <h2
+                id="musyawarah-modal-title"
+                className="font-display"
+                style={{ margin: 0, fontSize: 19, color: 'var(--gold-bright)' }}
+              >
                 Balai Musyawarah {def.name}
               </h2>
               <div style={{ fontSize: 11, color: 'var(--parchment-muted)' }}>
@@ -81,19 +74,24 @@ export const MusyawarahModal: React.FC<MusyawarahModalProps> = ({
               </div>
             </div>
           </div>
-          <button onClick={onClose} className="btn-ghost" style={{ padding: 6, borderRadius: 8 }}>
-            <X size={16} />
+          <button
+            type="button"
+            onClick={onClose}
+            className="btn-ghost"
+            aria-label="Tutup Balai Musyawarah"
+            title="Tutup Balai Musyawarah"
+            style={{ padding: 6, borderRadius: 8 }}
+          >
+            <X size={16} aria-hidden="true" />
           </button>
         </div>
 
         {/* Content */}
         <div
+          className="musyawarah-grid"
           style={{
             padding: 18,
             overflowY: 'auto',
-            display: 'grid',
-            gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1.15fr)',
-            gap: 18,
           }}
         >
           {/* Left: Council & New Proposal Form */}
@@ -357,6 +355,6 @@ export const MusyawarahModal: React.FC<MusyawarahModalProps> = ({
           </div>
         </div>
       </div>
-    </div>
+    </ModalDialog>
   );
 };

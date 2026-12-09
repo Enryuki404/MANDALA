@@ -94,12 +94,14 @@ export const PlacementConfirmPanel: React.FC<PlacementConfirmPanelProps> = ({
           </div>
         </div>
         <button
+          type="button"
           onClick={onChooseOther}
           className="btn-ghost"
+          aria-label="Pilih lokasi lain"
           title="Pilih lokasi lain"
           style={{ padding: 5, borderRadius: 7 }}
         >
-          <X size={15} />
+          <X size={15} aria-hidden="true" />
         </button>
       </div>
 

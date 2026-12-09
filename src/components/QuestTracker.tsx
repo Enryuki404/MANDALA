@@ -8,7 +8,7 @@ interface QuestTrackerProps {
   onNavigateTarget: (target: QuestItem['targetView']) => void;
 }
 
-export const QuestTracker: React.FC<QuestTrackerProps> = ({
+export const QuestTracker: React.FC<QuestTrackerProps> = React.memo(({
   quests,
   onClaim,
   onNavigateTarget,
@@ -63,21 +63,29 @@ export const QuestTracker: React.FC<QuestTrackerProps> = ({
         borderColor: current.completed ? '#fde047' : 'var(--border-gold)',
       }}
     >
-      <div
+      <button
+        type="button"
+        aria-expanded={!collapsed}
         onClick={() => setCollapsed((c) => !c)}
         style={{
+          width: '100%',
+          background: 'transparent',
+          border: 'none',
+          padding: 0,
+          color: 'inherit',
           display: 'flex',
           justifyContent: 'space-between',
           alignItems: 'center',
           cursor: 'pointer',
+          borderRadius: 6,
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, fontWeight: 700, color: 'var(--gold-bright)' }}>
-          <Scroll size={13} />
+        <span style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, fontWeight: 700, color: 'var(--gold-bright)' }}>
+          <Scroll size={13} aria-hidden="true" />
           Misi ({claimedCount}/{quests.length})
-        </div>
-        {collapsed ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-      </div>
+        </span>
+        {collapsed ? <ChevronUp size={14} aria-hidden="true" /> : <ChevronDown size={14} aria-hidden="true" />}
+      </button>
 
       {!collapsed && (
         <div style={{ marginTop: 7 }}>
@@ -135,4 +143,4 @@ export const QuestTracker: React.FC<QuestTrackerProps> = ({
       )}
     </div>
   );
-};
+});

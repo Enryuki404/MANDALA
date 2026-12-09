@@ -72,6 +72,16 @@ button:disabled {
   opacity: 0.45;
 }
 
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--gold-bright);
+  outline-offset: 2px;
+}
+
 .panel-surface {
   background: linear-gradient(180deg, rgba(16, 61, 52, 0.96) 0%, rgba(10, 39, 34, 0.98) 100%);
   border: 1px solid var(--border-gold);
@@ -83,19 +93,23 @@ button:disabled {
   color: #161108;
   border: 1px solid #f2cf7e;
   font-weight: 700;
-  transition: transform 0.12s ease, filter 0.12s ease;
+  transition: transform 0.1s ease, filter 0.12s ease, border-color 0.12s ease;
 }
 
 .btn-gold:hover:not(:disabled) {
-  filter: brightness(1.08);
-  transform: translateY(-1px);
+  filter: brightness(1.09);
+  border-color: #fef3c7;
+}
+
+.btn-gold:active:not(:disabled) {
+  transform: translateY(1px);
 }
 
 .btn-ghost {
   background: rgba(255, 255, 255, 0.06);
   color: var(--parchment);
   border: 1px solid rgba(212, 168, 83, 0.3);
-  transition: background 0.12s ease, border-color 0.12s ease;
+  transition: background 0.12s ease, border-color 0.12s ease, transform 0.1s ease;
 }
 
 .btn-ghost:hover:not(:disabled) {
@@ -103,15 +117,61 @@ button:disabled {
   border-color: var(--gold);
 }
 
+.btn-ghost:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
 .btn-crimson {
   background: linear-gradient(135deg, #c84b31 0%, #992e19 100%);
   color: #fff6ed;
   border: 1px solid #ef7f67;
   font-weight: 700;
+  transition: filter 0.12s ease, transform 0.1s ease;
 }
 
 .btn-crimson:hover:not(:disabled) {
   filter: brightness(1.1);
+}
+
+.btn-crimson:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+/* Responsive layout grids */
+.faction-split-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(320px, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.musyawarah-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+  gap: 18px;
+}
+
+.battle-compare-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.world-toast-pill {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: min(420px, calc(100vw - 28px));
+  z-index: 29;
+}
+
+.world-toast-pill--village {
+  top: 76px;
+  left: 14px;
+  transform: none;
+  max-width: min(420px, calc(100vw - 28px));
 }
 
 @keyframes pulseGold {
@@ -143,11 +203,37 @@ button:disabled {
 }
 
 @media (max-width: 768px) {
+  .faction-split-grid,
+  .musyawarah-grid,
+  .battle-compare-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .world-toast-pill--village {
+    top: 84px;
+    left: 50%;
+    transform: translateX(-50%);
+  }
+
   .drawer-panel {
     width: calc(100vw - 24px) !important;
     max-height: 52vh !important;
     top: auto !important;
     right: 12px !important;
     bottom: 12px !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pulse-gold,
+  .drawer-panel {
+    animation: none !important;
+  }
+
+  .btn-gold,
+  .btn-ghost,
+  .btn-crimson,
+  .map-shift-control {
+    transition: none !important;
   }
 }
