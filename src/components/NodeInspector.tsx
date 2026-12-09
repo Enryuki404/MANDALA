@@ -1,18 +1,60 @@
 import React from 'react';
-import { Crosshair, Hammer, Home, PackageCheck, Shield, Swords, Truck, X } from 'lucide-react';
+import {
+  Crosshair,
+  Droplets,
+  Gem,
+  Hammer,
+  Home,
+  Landmark,
+  Lock,
+  Mountain,
+  PackageCheck,
+  Shield,
+  Sprout,
+  Swords,
+  Trees,
+  Truck,
+  Wheat,
+  Wrench,
+  X,
+} from 'lucide-react';
 import {
   BUILDING_COSTS,
   UNIT_COSTS,
+  VILLAGE_GRID_COLS,
+  VILLAGE_GRID_ROWS,
+  VILLAGE_TIER_LABELS,
   findBestAttackSource,
   getFactionNodes,
+  getNodeBalaiLevel,
+  getNodeDeposits,
   getRelation,
+  getVillageBuilderSlotCount,
+  normalizeVillageTier,
   previewBattle,
   totalTroops,
 } from '../game/engine';
 import { FACTIONS_BY_ID } from '../game/factions';
-import { TERRAIN_DEFS } from '../game/terrain';
-import { BuildingType, DisasterType, GameState, UnitType } from '../game/types';
+import { DEPOSIT_META, DEPOSIT_ORDER, TERRAIN_DEFS, VILLAGE_TILE_INFO } from '../game/terrain';
+import { BuildingType, DisasterType, GameState, NodeDepositType, UnitType } from '../game/types';
 import { TerrainPanel } from './TerrainPanel';
+
+function renderDepositIcon(type: NodeDepositType, size = 13) {
+  switch (type) {
+    case 'kayu':
+      return <Trees size={size} aria-hidden="true" />;
+    case 'pangan':
+      return <Wheat size={size} aria-hidden="true" />;
+    case 'batu':
+      return <Mountain size={size} aria-hidden="true" />;
+    case 'besi':
+      return <Gem size={size} aria-hidden="true" />;
+    case 'garam':
+      return <Droplets size={size} aria-hidden="true" />;
+    case 'rempah':
+      return <Sprout size={size} aria-hidden="true" />;
+  }
+}
 
 const DISASTER_ICONS: Record<DisasterType, string> = {
   gunung_meletus: '🌋',
@@ -92,6 +134,21 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
     ? getRelation(state, state.playerFactionId, node.ownerFactionId)
     : 'damai';
   const playerNodes = getFactionNodes(state, state.playerFactionId);
+  const nodeVillage = state.nodeVillages?.[node.id];
+  const nodeBalaiLevel = getNodeBalaiLevel(state, node.id);
+  const nodeVillageTier = normalizeVillageTier(nodeVillage?.tier);
+  const nodeBuilderMax = getVillageBuilderSlotCount(nodeVillageTier);
+  const nodeBuilderUsed = nodeVillage?.activeConstructions?.length ?? 0;
+  const nodeBuilderFree = Math.max(0, nodeBuilderMax - nodeBuilderUsed);
+  const nodeDeposits = getNodeDeposits(state, node.id);
+  const depositTotals = DEPOSIT_ORDER.map((type) => {
+    const matching = nodeDeposits.filter((d) => d.type === type && d.quantity > 0);
+    return {
+      type,
+      count: matching.length,
+      total: matching.reduce((sum, d) => sum + d.quantity, 0),
+    };
+  }).filter((item) => item.count > 0);
 
   let tacticalPreview: ReturnType<typeof previewBattle> = null;
   if (!isPlayerOwned) {
@@ -215,6 +272,128 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
           onDestroyBridge={onDestroyBridge}
           onBuildMountainPass={onBuildMountainPass}
         />
+
+        {/* Interior Resource Deposits List */}
+        {nodeDeposits.length > 0 && (
+          <div
+            style={{
+              background: 'rgba(5, 20, 17, 0.72)',
+              border: '1px solid rgba(212, 168, 83, 0.32)',
+              borderRadius: 11,
+              padding: 10,
+              fontSize: 11,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 7,
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span
+                style={{
+                  fontWeight: 700,
+                  color: 'var(--gold-bright)',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                }}
+              >
+                <Gem size={13} aria-hidden="true" />
+                Deposit Sumber Daya Interior
+              </span>
+              <span style={{ fontSize: 10, color: 'var(--parchment-muted)' }}>
+                {nodeDeposits.length} titik • {VILLAGE_GRID_COLS}×{VILLAGE_GRID_ROWS}
+              </span>
+            </div>
+
+            {/* Grouped summary totals */}
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 5 }}>
+              {depositTotals.map((item) => {
+                const meta = DEPOSIT_META[item.type];
+                return (
+                  <div
+                    key={item.type}
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      padding: '5px 7px',
+                      borderRadius: 7,
+                      background: 'rgba(0,0,0,0.28)',
+                      border: `1px solid ${meta.color}55`,
+                    }}
+                  >
+                    <span
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 5,
+                        color: 'var(--parchment)',
+                        fontSize: 10.5,
+                      }}
+                    >
+                      <span style={{ color: meta.accentColor, display: 'inline-flex' }}>
+                        {renderDepositIcon(item.type, 12)}
+                      </span>
+                      <span>
+                        {meta.shortName}{' '}
+                        <span style={{ color: 'var(--parchment-muted)', fontSize: 9.5 }}>
+                          ({item.count})
+                        </span>
+                      </span>
+                    </span>
+                    <strong style={{ color: meta.accentColor, fontSize: 10.5 }}>{item.total}</strong>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Individual deposit locations & source terrain */}
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 3,
+                paddingTop: 5,
+                borderTop: '1px solid rgba(255,255,255,0.08)',
+              }}
+            >
+              {nodeDeposits.map((dep) => {
+                const meta = DEPOSIT_META[dep.type];
+                const tileInfo = VILLAGE_TILE_INFO[dep.terrainTile];
+                return (
+                  <div
+                    key={dep.id}
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      fontSize: 10,
+                    }}
+                  >
+                    <span
+                      style={{
+                        color: 'var(--parchment-muted)',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 5,
+                      }}
+                    >
+                      <span style={{ color: meta.accentColor, display: 'inline-flex' }}>
+                        {renderDepositIcon(dep.type, 11)}
+                      </span>
+                      <span>
+                        {meta.shortName} • {tileInfo.name} ({dep.gx},{dep.gy})
+                      </span>
+                    </span>
+                    <strong style={{ color: meta.accentColor }}>
+                      {dep.quantity} {meta.unitLabel}
+                    </strong>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* Status summary */}
         <div
@@ -368,8 +547,43 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
 
             {/* Buildings */}
             <div>
-              <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--gold-bright)', marginBottom: 6, display: 'flex', alignItems: 'center', gap: 6 }}>
-                <Hammer size={13} /> Pembangunan Wilayah
+              <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--gold-bright)', marginBottom: 6, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <Hammer size={13} /> Pembangunan Wilayah
+                </span>
+                <span style={{ fontSize: 10, color: '#fde68a', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                  <Landmark size={11} aria-hidden="true" /> Balai Lv.{nodeBalaiLevel}
+                </span>
+              </div>
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  fontSize: 10.5,
+                  padding: '5px 8px',
+                  borderRadius: 7,
+                  marginBottom: 6,
+                  background: 'rgba(212, 168, 83, 0.1)',
+                  border: '1px solid rgba(212, 168, 83, 0.25)',
+                  color: 'var(--parchment-muted)',
+                }}
+              >
+                <span>
+                  Tier <strong style={{ color: '#fff' }}>{VILLAGE_TIER_LABELS[nodeVillageTier]}</strong> • Maks. Lv.{nodeBalaiLevel}
+                </span>
+                <span
+                  style={{
+                    color: nodeBuilderFree > 0 ? '#86efac' : '#fca5a5',
+                    fontWeight: 700,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                  }}
+                >
+                  <Wrench size={11} aria-hidden="true" />
+                  Tukang {nodeBuilderFree}/{nodeBuilderMax}
+                </span>
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                 {BUILDING_LABELS.map((b) => {
@@ -380,6 +594,8 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
                     .map(([k, v]) => `${Math.round((v ?? 0) * mult)} ${k}`)
                     .join(', ');
                   const nonCoastalPort = b.key === 'pelabuhan' && !node.coastal;
+                  const cappedByBalai = lvl < 5 && lvl >= nodeBalaiLevel;
+                  const disabled = lvl >= 5 || nonCoastalPort || cappedByBalai;
                   return (
                     <div
                       key={b.key}
@@ -390,7 +606,9 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
                         padding: '7px 9px',
                         borderRadius: 8,
                         background: 'rgba(255,255,255,0.04)',
-                        border: '1px solid rgba(255,255,255,0.08)',
+                        border: cappedByBalai
+                          ? '1px solid rgba(251, 191, 36, 0.3)'
+                          : '1px solid rgba(255,255,255,0.08)',
                         opacity: nonCoastalPort ? 0.6 : 1,
                       }}
                     >
@@ -398,17 +616,50 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
                         <div style={{ fontSize: 12, fontWeight: 600 }}>
                           {b.label} <span style={{ color: 'var(--gold)' }}>Lv.{lvl}</span>
                         </div>
-                        <div style={{ fontSize: 10, color: nonCoastalPort ? '#fca5a5' : 'var(--parchment-muted)' }}>
-                          {nonCoastalPort ? 'Hanya untuk wilayah pesisir' : lvl >= 5 ? 'Maksimal' : costStr}
+                        <div
+                          style={{
+                            fontSize: 10,
+                            color: nonCoastalPort
+                              ? '#fca5a5'
+                              : cappedByBalai
+                                ? '#fde68a'
+                                : 'var(--parchment-muted)',
+                          }}
+                        >
+                          {nonCoastalPort
+                            ? 'Hanya untuk wilayah pesisir'
+                            : lvl >= 5
+                              ? 'Maksimal'
+                              : cappedByBalai
+                                ? `Dibatasi Balai Lv.${nodeBalaiLevel} — Upgrade Balai di dalam kota`
+                                : costStr}
                         </div>
                       </div>
                       <button
-                        disabled={lvl >= 5 || nonCoastalPort}
+                        disabled={disabled}
+                        title={
+                          cappedByBalai
+                            ? `Upgrade Balai Agung ke Lv.${lvl + 1} di dalam kota terlebih dahulu`
+                            : undefined
+                        }
                         onClick={() => onUpgradeBuilding(node.id, b.key)}
                         className="btn-ghost"
-                        style={{ padding: '4px 9px', borderRadius: 6, fontSize: 11 }}
+                        style={{
+                          padding: '4px 9px',
+                          borderRadius: 6,
+                          fontSize: 11,
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 4,
+                        }}
                       >
-                        Upgrade
+                        {cappedByBalai ? (
+                          <>
+                            <Lock size={11} aria-hidden="true" /> Balai Lv.{lvl + 1}
+                          </>
+                        ) : (
+                          'Upgrade'
+                        )}
                       </button>
                     </div>
                   );

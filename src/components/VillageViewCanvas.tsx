@@ -1,34 +1,61 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowUpCircle,
   Award,
+  CheckCircle2,
+  Clock,
   Coins,
   Crown,
+  Droplets,
+  Gem,
   Hammer,
   Hand,
   HandHeart,
+  Landmark,
   LocateFixed,
+  Lock,
+  Mountain,
   MousePointer,
   PackageCheck,
   Shield,
+  Sparkles,
+  Sprout,
   Trash2,
+  Trees,
   Users,
   Wheat,
+  Wrench,
   X,
+  XCircle,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import {
   UNIT_COSTS,
   VILLAGE_BUILDING_META,
   VILLAGE_GRID_COLS,
   VILLAGE_GRID_ROWS,
+  VILLAGE_TIER_LABELS,
+  VILLAGE_TIER_ORDER,
   computeVillageLayoutStats,
+  formatBuildDuration,
+  getBuildingUpgradeCheck,
+  getNodeDeposits,
+  getUnlockedBuildingsAtBalaiLevel,
+  getVillageBalaiLevel,
+  getVillageBuilderSlotCount,
   getVillageBuildingTerrainInfo,
   getVillageHarvestBreakdown,
   getVillagePlacementIssue,
+  getVillageTierUpStatus,
+  normalizeVillageTier,
   totalTroops,
+  villageHasWaterfront,
 } from '../game/engine';
 import { FACTIONS_BY_ID } from '../game/factions';
 import {
+  DEPOSIT_META,
   RESOURCE_ICON,
   RESOURCE_LABEL,
   TERRAIN_DEFS,
@@ -40,16 +67,22 @@ import {
 import {
   GameState,
   MarketTradeType,
+  NodeDepositType,
+  NodeResourceDeposit,
   PlacedVillageBuilding,
   UnitType,
   VillageBuildingId,
 } from '../game/types';
-import { drawVillageBuilding } from './villageBuildingRender';
+import {
+  drawConstructionScaffold,
+  drawResourceDeposit,
+  drawVillageBuilding,
+} from './villageBuildingRender';
 
 interface VillageViewCanvasProps {
   state: GameState;
   nodeId: string;
-  onUpgradeBuilding: (uid: string) => void;
+  onUpgradeBuilding: (uid: string) => boolean;
   onHarvestBuilding: (uid: string) => void;
   onHarvestAll: () => void;
   onPlaceBuilding: (type: VillageBuildingId, gx: number, gy: number) => { ok: boolean; uid?: string };
@@ -61,16 +94,38 @@ interface VillageViewCanvasProps {
   onOpenMusyawarah: () => void;
 }
 
-const VILLAGE_VW = 1200;
-const VILLAGE_VH = 675;
+const VILLAGE_VW = 1440;
+const VILLAGE_VH = 810;
 const VILLAGE_CANVAS_BG = '#081e1a'; // matches --bg-emerald UI backdrop
 const TERRAIN_CACHE_SCALE = 2;
 
-// Isometric Diamond Grid geometry centered on sunlit central Nusantara meadow
-const ORIGIN_X = 560;
-const ORIGIN_Y = 122;
-const TILE_W = 50;
-const TILE_H = 25;
+// Enlarged 18x18 Isometric Diamond Grid geometry & expanded camera zoom range
+const ORIGIN_X = 720;
+const ORIGIN_Y = 99;
+const TILE_W = 68;
+const TILE_H = 34;
+const TILE_SCALE = TILE_W / 50;
+
+const MIN_USER_ZOOM = 0.85;
+const DEFAULT_USER_ZOOM = 1.35;
+const MAX_USER_ZOOM = 2.6;
+
+function renderDepositIcon(type: NodeDepositType, size = 13) {
+  switch (type) {
+    case 'kayu':
+      return <Trees size={size} aria-hidden="true" />;
+    case 'pangan':
+      return <Wheat size={size} aria-hidden="true" />;
+    case 'batu':
+      return <Mountain size={size} aria-hidden="true" />;
+    case 'besi':
+      return <Gem size={size} aria-hidden="true" />;
+    case 'garam':
+      return <Droplets size={size} aria-hidden="true" />;
+    case 'rempah':
+      return <Sprout size={size} aria-hidden="true" />;
+  }
+}
 
 function gridToScreen(gx: number, gy: number): { sx: number; sy: number } {
   return {
@@ -154,7 +209,7 @@ function drawTileDecoration(
 
     for (const t of trees) {
       const pos = gridToScreen(gx + t.u, gy + t.v);
-      const s = t.scale;
+      const s = t.scale * TILE_SCALE;
       ctx.fillStyle = 'rgba(12, 42, 24, 0.26)';
       ctx.beginPath();
       ctx.ellipse(pos.sx, pos.sy + 0.5, 4.2 * s, 2.0 * s, 0, 0, Math.PI * 2);
@@ -228,6 +283,74 @@ function drawTileDecoration(
     return;
   }
 
+  if (tileType === 'L') {
+    // Ladang Subur: flat plowed soil strips + small golden-olive crop shoots
+    const c = gridToScreen(gx + 0.5, gy + 0.5);
+    const hw = TILE_W / 2;
+    const hh = TILE_H / 2;
+    ctx.strokeStyle = 'rgba(110, 92, 38, 0.42)';
+    ctx.lineWidth = 1.25 * TILE_SCALE;
+    ctx.lineCap = 'round';
+    const bands = [-0.36, 0.02, 0.38];
+    for (let i = 0; i < bands.length; i++) {
+      const t = bands[i];
+      const y = c.sy + t * hh;
+      const halfSpan = hw * (1 - Math.abs(t)) * 0.72;
+      ctx.beginPath();
+      ctx.moveTo(c.sx - halfSpan, y);
+      ctx.lineTo(c.sx + halfSpan, y);
+      ctx.stroke();
+    }
+    if (tileSeedHash(gx, gy, 60) < 0.72) {
+      const shootCount = 2 + Math.floor(tileSeedHash(gx, gy, 61) * 2);
+      ctx.fillStyle = 'rgba(190, 224, 78, 0.8)';
+      for (let i = 0; i < shootCount; i++) {
+        const u = 0.24 + tileSeedHash(gx, gy, 62 + i * 2) * 0.52;
+        const v = 0.24 + tileSeedHash(gx, gy, 63 + i * 2) * 0.52;
+        const p = gridToScreen(gx + u, gy + v);
+        ctx.beginPath();
+        ctx.arc(p.sx, p.sy - 1.2 * TILE_SCALE, 1.8 * TILE_SCALE, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    return;
+  }
+
+  if (tileType === 'B') {
+    // Bukit & Dataran Tinggi: 1-2 flat faceted limestone outcrops
+    const rockCount = tileSeedHash(gx, gy, 70) > 0.42 ? 2 : 1;
+    const spots: [number, number][] = [
+      [0.36, 0.42],
+      [0.64, 0.6],
+    ];
+    for (let i = 0; i < rockCount; i++) {
+      const [su, sv] = spots[i];
+      const ju = (tileSeedHash(gx, gy, 71 + i * 3) - 0.5) * 0.14;
+      const jv = (tileSeedHash(gx, gy, 72 + i * 3) - 0.5) * 0.14;
+      const s = (0.82 + tileSeedHash(gx, gy, 73 + i * 3) * 0.36) * TILE_SCALE;
+      const p = gridToScreen(gx + su + ju, gy + sv + jv);
+      const lift = 3.6 * TILE_SCALE;
+      const by = p.sy - lift;
+      // Left shaded facet
+      ctx.fillStyle = '#5c5346';
+      ctx.beginPath();
+      ctx.moveTo(p.sx - 4.4 * s, by + 1.0 * s);
+      ctx.lineTo(p.sx - 0.5 * s, by - 4.6 * s);
+      ctx.lineTo(p.sx + 0.5 * s, by + 2.2 * s);
+      ctx.closePath();
+      ctx.fill();
+      // Right lit facet
+      ctx.fillStyle = '#a89f91';
+      ctx.beginPath();
+      ctx.moveTo(p.sx - 0.5 * s, by - 4.6 * s);
+      ctx.lineTo(p.sx + 4.4 * s, by + 0.8 * s);
+      ctx.lineTo(p.sx + 0.5 * s, by + 2.2 * s);
+      ctx.closePath();
+      ctx.fill();
+    }
+    return;
+  }
+
   if (tileType === 'S') {
     // Several darker sand dots
     const dotCount = 4 + Math.floor(tileSeedHash(gx, gy, 40) * 4);
@@ -235,7 +358,7 @@ function drawTileDecoration(
     for (let i = 0; i < dotCount; i++) {
       const u = 0.18 + tileSeedHash(gx, gy, 41 + i * 3) * 0.64;
       const v = 0.18 + tileSeedHash(gx, gy, 42 + i * 3) * 0.64;
-      const r = 0.9 + tileSeedHash(gx, gy, 43 + i * 3) * 0.7;
+      const r = (0.9 + tileSeedHash(gx, gy, 43 + i * 3) * 0.7) * TILE_SCALE;
       const p = gridToScreen(gx + u, gy + v);
       ctx.beginPath();
       ctx.arc(p.sx, p.sy, r, 0, Math.PI * 2);
@@ -251,11 +374,11 @@ function drawTileDecoration(
     const p = gridToScreen(gx + u, gy + v);
     const bladeCount = tileSeedHash(gx, gy, 53) > 0.45 ? 3 : 2;
     ctx.strokeStyle = 'rgba(58, 112, 41, 0.72)';
-    ctx.lineWidth = 1.15;
+    ctx.lineWidth = 1.15 * TILE_SCALE;
     ctx.lineCap = 'round';
     const angles = bladeCount === 3 ? [-0.55, 0, 0.55] : [-0.42, 0.42];
     for (let i = 0; i < angles.length; i++) {
-      const len = 4.2 + tileSeedHash(gx, gy, 54 + i) * 1.8;
+      const len = (4.2 + tileSeedHash(gx, gy, 54 + i) * 1.8) * TILE_SCALE;
       const dx = Math.sin(angles[i]) * len;
       const dy = -Math.cos(angles[i]) * len;
       ctx.beginPath();
@@ -300,6 +423,53 @@ function renderStaticVillageTerrain(
     }
   }
   ctx.restore();
+
+  // Pass 1b: Subtle flat isometric plateau lift for Bukit ('B') tiles (Polytopia-style stepped elevation)
+  const hillLift = 3.8 * TILE_SCALE;
+  for (let gy = 0; gy < VILLAGE_GRID_ROWS; gy++) {
+    for (let gx = 0; gx < VILLAGE_GRID_COLS; gx++) {
+      if (getVillageTileType(gx, gy, tileRows) !== 'B') continue;
+      const top = gridToScreen(gx, gy);
+      const right = gridToScreen(gx + 1, gy);
+      const bottom = gridToScreen(gx + 1, gy + 1);
+      const left = gridToScreen(gx, gy + 1);
+      const brightnessDelta = (tileSeedHash(gx, gy, 0) * 2 - 1) * 0.05;
+      const topFill = adjustHexBrightness('#9f8d72', 1 + brightnessDelta);
+
+      // Left bevel face (visible if southern/left neighbor is lower)
+      ctx.fillStyle = '#6c5d47';
+      ctx.beginPath();
+      ctx.moveTo(left.sx, left.sy - hillLift);
+      ctx.lineTo(bottom.sx, bottom.sy - hillLift);
+      ctx.lineTo(bottom.sx, bottom.sy);
+      ctx.lineTo(left.sx, left.sy);
+      ctx.closePath();
+      ctx.fill();
+
+      // Right bevel face
+      ctx.fillStyle = '#7e6d55';
+      ctx.beginPath();
+      ctx.moveTo(bottom.sx, bottom.sy - hillLift);
+      ctx.lineTo(right.sx, right.sy - hillLift);
+      ctx.lineTo(right.sx, right.sy);
+      ctx.lineTo(bottom.sx, bottom.sy);
+      ctx.closePath();
+      ctx.fill();
+
+      // Elevated flat plateau top diamond
+      ctx.fillStyle = topFill;
+      ctx.strokeStyle = 'rgba(72, 60, 44, 0.35)';
+      ctx.lineWidth = 0.8;
+      ctx.beginPath();
+      ctx.moveTo(top.sx, top.sy - hillLift);
+      ctx.lineTo(right.sx, right.sy - hillLift);
+      ctx.lineTo(bottom.sx, bottom.sy - hillLift);
+      ctx.lineTo(left.sx, left.sy - hillLift);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
 
   // Pass 2: Simple light-blue shoreline stroke on water ('A') diamond edges facing land tiles
   ctx.save();
@@ -357,13 +527,16 @@ const BUILD_CATALOG_ORDER: VillageBuildingId[] = [
   'sawah',
   'lumbung',
   'jati',
-  'pandai_besi',
   'pasar',
   'pelabuhan',
   'barak',
-  'benteng',
   'tembok',
   'jalan',
+  'pandai_besi',
+  'benteng',
+  'kebun_rempah',
+  'balai_prajurit',
+  'candi',
 ];
 
 export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
@@ -388,6 +561,7 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
   const villageData = state.nodeVillages?.[nodeId];
   const placedBuildings = villageData?.placedBuildings ?? [];
   const tileRows = villageData?.tileRows;
+  const nodeDeposits = useMemo(() => getNodeDeposits(state, nodeId), [state, nodeId]);
   const isHomeNode = nodeId === state.playerVillage.homeNodeId;
   const targetNode = state.nodes[nodeId];
   const targetDisaster = state.activeDisasters.find((d) => d.nodeId === nodeId);
@@ -401,11 +575,13 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
   const [selectedUid, setSelectedUid] = useState<string | null>(
     () => placedBuildings.find((b) => b.type === 'pendopo')?.uid ?? null,
   );
+  const [selectedDepositId, setSelectedDepositId] = useState<string | null>(null);
   const [movingUid, setMovingUid] = useState<string | null>(null);
   const [hoverTile, setHoverTile] = useState<{ gx: number; gy: number } | null>(null);
   const [hoveredBuildingUid, setHoveredBuildingUid] = useState<string | null>(null);
+  const [hoveredDepositId, setHoveredDepositId] = useState<string | null>(null);
 
-  const [userZoom, setUserZoom] = useState(1);
+  const [userZoom, setUserZoom] = useState(DEFAULT_USER_ZOOM);
   const [panOffset, setPanOffset] = useState({ x: 0, y: 0 });
 
   const nodeIdRef = useRef(nodeId);
@@ -418,11 +594,13 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
       (b) => b.type === 'pendopo',
     );
     setSelectedUid(pendopo?.uid ?? null);
+    setSelectedDepositId(null);
     setToolMode('select');
     setMovingUid(null);
     setHoverTile(null);
     setHoveredBuildingUid(null);
-    setUserZoom(1);
+    setHoveredDepositId(null);
+    setUserZoom(DEFAULT_USER_ZOOM);
     setPanOffset({ x: 0, y: 0 });
   }, [nodeId]);
 
@@ -435,11 +613,22 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
     toolMode,
     buildType,
     selectedUid,
+    selectedDepositId,
     movingUid,
     hoverTile,
     hoveredBuildingUid,
+    hoveredDepositId,
   });
-  uiRef.current = { toolMode, buildType, selectedUid, movingUid, hoverTile, hoveredBuildingUid };
+  uiRef.current = {
+    toolMode,
+    buildType,
+    selectedUid,
+    selectedDepositId,
+    movingUid,
+    hoverTile,
+    hoveredBuildingUid,
+    hoveredDepositId,
+  };
 
   const dragRef = useRef<{
     active: boolean;
@@ -495,9 +684,12 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
         }
       }
     }
+    for (const dep of nodeDeposits) {
+      keys.push(`${dep.gx},${dep.gy}`);
+    }
     keys.sort();
     return keys.join('|');
-  }, [placedBuildings]);
+  }, [placedBuildings, nodeDeposits]);
 
   const tileRowsKey = useMemo(() => (tileRows ? tileRows.join('/') : 'classic'), [tileRows]);
   const terrainCacheKey = `${nodeId}::${tileRowsKey}::${occupiedTilesKey}`;
@@ -526,16 +718,16 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
     let rafId = 0;
 
     const walkers = [
-      { gx: 4, gy: 7, tx: 9, ty: 7, t: 0.2, speed: 0.14, shirt: '#fef08a' },
-      { gx: 6, gy: 3, tx: 6, ty: 11, t: 0.65, speed: 0.11, shirt: '#93c5fd' },
-      { gx: 3, gy: 5, tx: 10, ty: 9, t: 0.4, speed: 0.12, shirt: '#fca5a5' },
-      { gx: 8, gy: 4, tx: 4, ty: 10, t: 0.85, speed: 0.13, shirt: '#86efac' },
+      { gx: 5, gy: 9, tx: 12, ty: 9, t: 0.2, speed: 0.13, shirt: '#fef08a' },
+      { gx: 8, gy: 5, tx: 8, ty: 13, t: 0.65, speed: 0.11, shirt: '#93c5fd' },
+      { gx: 5, gy: 7, tx: 13, ty: 11, t: 0.4, speed: 0.12, shirt: '#fca5a5' },
+      { gx: 11, gy: 6, tx: 6, ty: 12, t: 0.85, speed: 0.13, shirt: '#86efac' },
     ];
 
     const birds = [
       { x: 180, y: 95, speed: 0.35, phase: 0 },
       { x: 162, y: 112, speed: 0.35, phase: 1.4 },
-      { x: 640, y: 80, speed: 0.28, phase: 2.3 },
+      { x: 740, y: 80, speed: 0.28, phase: 2.3 },
     ];
 
     const render = (now: number) => {
@@ -560,8 +752,8 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
 
       const baseScale = Math.max(rect.width / VILLAGE_VW, rect.height / VILLAGE_VH);
       const scale = baseScale * zoomRef.current;
-      const maxPanX = Math.max(0, (VILLAGE_VW * scale - rect.width) / 2);
-      const maxPanY = Math.max(0, (VILLAGE_VH * scale - rect.height) / 2);
+      const maxPanX = Math.max(180, (VILLAGE_VW * scale - rect.width) / 2 + 160);
+      const maxPanY = Math.max(140, (VILLAGE_VH * scale - rect.height) / 2 + 120);
       const clampedPanX = Math.max(-maxPanX, Math.min(maxPanX, panRef.current.x));
       const clampedPanY = Math.max(-maxPanY, Math.min(maxPanY, panRef.current.y));
       const offsetX = (rect.width - VILLAGE_VW * scale) / 2 + clampedPanX;
@@ -573,6 +765,7 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
       const activeVillage = s.nodeVillages?.[activeNodeId];
       const activePlaced = activeVillage?.placedBuildings ?? [];
       const activeTileRows = activeVillage?.tileRows;
+      const activeDeposits = getNodeDeposits(s, activeNodeId);
       const activeDisaster = s.activeDisasters.find((d) => d.nodeId === activeNodeId);
       const isNight = s.hour >= 19 || s.hour < 6;
       const ui = uiRef.current;
@@ -749,18 +942,93 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
         ctx.fillRect(0, 0, VILLAGE_VW, VILLAGE_VH);
       }
 
-      // 6. Depth-sorted Isometric Buildings (Painter's Algorithm)
-      const sorted = [...activePlaced].sort((a, b) => {
-        if (a.type === 'jalan' && b.type !== 'jalan') return -1;
-        if (b.type === 'jalan' && a.type !== 'jalan') return 1;
-        return a.gx + a.gy + a.size - (b.gx + b.gy + b.size);
-      });
+      // 6. Depth-sorted Isometric Buildings & Resource Deposits (Painter's Algorithm)
+      const buildingOccupiedSet = new Set<string>();
+      for (const b of activePlaced) {
+        for (let dx = 0; dx < b.size; dx++) {
+          for (let dy = 0; dy < b.size; dy++) {
+            buildingOccupiedSet.add(`${b.gx + dx},${b.gy + dy}`);
+          }
+        }
+      }
+
+      const visibleDeposits = activeDeposits.filter(
+        (d) => d.quantity > 0 && !buildingOccupiedSet.has(`${d.gx},${d.gy}`),
+      );
+
+      type RenderEntity =
+        | { kind: 'building'; depth: number; b: PlacedVillageBuilding }
+        | { kind: 'deposit'; depth: number; d: NodeResourceDeposit };
+
+      const renderEntities: RenderEntity[] = [
+        ...activePlaced.map((b) => ({
+          kind: 'building' as const,
+          depth: b.type === 'jalan' ? -1000 + b.gx + b.gy : b.gx + b.gy + b.size,
+          b,
+        })),
+        ...visibleDeposits.map((d) => ({
+          kind: 'deposit' as const,
+          depth: d.gx + d.gy + 0.95,
+          d,
+        })),
+      ].sort((a, b) => a.depth - b.depth);
+
+      const activeConstructions = activeVillage?.activeConstructions ?? [];
+      const constructionByUid = new Map(activeConstructions.map((c) => [c.buildingUid, c]));
 
       const bounce = Math.sin(now / 260) * 4;
-      for (const b of sorted) {
+      for (const entity of renderEntities) {
+        if (entity.kind === 'deposit') {
+          const dep = entity.d;
+          const isDepSel = ui.selectedDepositId === dep.id;
+          const isDepHov = ui.hoveredDepositId === dep.id;
+          const depMeta = DEPOSIT_META[dep.type];
+          const center = gridToScreen(dep.gx + 0.5, dep.gy + 0.5);
+          const hillLiftOffset =
+            getVillageTileType(dep.gx, dep.gy, activeTileRows) === 'B' ? 3.8 * TILE_SCALE : 0;
+          const dyCenter = center.sy - hillLiftOffset;
+
+          drawResourceDeposit(ctx, dep, center.sx, dyCenter, TILE_W, TILE_H, {
+            isSelected: isDepSel,
+            isHovered: isDepHov,
+          });
+
+          // Compact readable quantity tag pill on deposit
+          const label = isDepSel || isDepHov
+            ? `${depMeta.shortName} • ${dep.quantity}`
+            : `${depMeta.shortName} ${dep.quantity}`;
+          ctx.save();
+          ctx.font =
+            isDepSel || isDepHov
+              ? '700 10.5px "Plus Jakarta Sans", sans-serif'
+              : '700 9px "Plus Jakarta Sans", sans-serif';
+          const tw = ctx.measureText(label).width;
+          const pillW = tw + 12;
+          const pillH = isDepSel || isDepHov ? 16 : 13.5;
+          const pillY = dyCenter + 12 * TILE_SCALE;
+          ctx.fillStyle = isDepSel
+            ? 'rgba(15, 23, 42, 0.95)'
+            : 'rgba(8, 25, 21, 0.84)';
+          ctx.beginPath();
+          ctx.roundRect(center.sx - pillW / 2, pillY - pillH / 2, pillW, pillH, 99);
+          ctx.fill();
+          ctx.strokeStyle = isDepSel ? '#fde047' : `${depMeta.accentColor}cc`;
+          ctx.lineWidth = isDepSel ? 1.4 : 0.9;
+          ctx.stroke();
+          ctx.fillStyle = isDepSel ? '#fef08a' : depMeta.accentColor;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(label, center.sx, pillY);
+          ctx.restore();
+          continue;
+        }
+
+        const b = entity.b;
         const isSel = ui.selectedUid === b.uid;
         const isHov = ui.hoveredBuildingUid === b.uid;
         const isBeingMoved = ui.movingUid === b.uid;
+        const activeCons = constructionByUid.get(b.uid);
+        const isInitialBuild = b.level <= 0 || activeCons?.kind === 'build';
         const meta = VILLAGE_BUILDING_META[b.type];
         const center = gridToScreen(b.gx + b.size / 2, b.gy + b.size / 2);
 
@@ -781,7 +1049,7 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
           ctx.stroke();
         }
 
-        if (isNight && b.type !== 'jalan' && b.type !== 'tembok' && b.type !== 'sawah') {
+        if (isNight && !isInitialBuild && b.type !== 'jalan' && b.type !== 'tembok' && b.type !== 'sawah') {
           const glow = ctx.createRadialGradient(center.sx, center.sy, 4, center.sx, center.sy, 54);
           glow.addColorStop(0, 'rgba(251, 191, 36, 0.34)');
           glow.addColorStop(1, 'rgba(251, 191, 36, 0)');
@@ -791,17 +1059,75 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
           ctx.fill();
         }
 
-        // Flat Polytopia-style isometric polygon building
-        drawVillageBuilding(ctx, b, center.sx, center.sy, TILE_W, TILE_H, {
-          tileRows: activeTileRows,
-          gridCols: VILLAGE_GRID_COLS,
-          gridRows: VILLAGE_GRID_ROWS,
-        });
+        // Flat Polytopia-style isometric polygon building (translucent while initially being built)
+        if (isInitialBuild) {
+          ctx.save();
+          ctx.globalAlpha = 0.48;
+          drawVillageBuilding(ctx, { ...b, level: 1 }, center.sx, center.sy, TILE_W, TILE_H, {
+            tileRows: activeTileRows,
+            gridCols: VILLAGE_GRID_COLS,
+            gridRows: VILLAGE_GRID_ROWS,
+          });
+          ctx.restore();
+        } else {
+          drawVillageBuilding(ctx, b, center.sx, center.sy, TILE_W, TILE_H, {
+            tileRows: activeTileRows,
+            gridCols: VILLAGE_GRID_COLS,
+            gridRows: VILLAGE_GRID_ROWS,
+          });
+        }
+
+        // Flat isometric timber scaffolding + live timer progress bar during construction/upgrade
+        if (activeCons) {
+          drawConstructionScaffold(
+            ctx,
+            center.sx,
+            center.sy,
+            TILE_W,
+            TILE_H,
+            b.size,
+            activeCons.kind === 'build',
+          );
+
+          const progress = Math.max(
+            0,
+            Math.min(1, 1 - activeCons.remainingGameMinutes / Math.max(1, activeCons.totalGameMinutes)),
+          );
+          const barW = b.size === 2 ? 58 : 44;
+          const barH = 5;
+          const barX = center.sx - barW / 2;
+          const barY = center.sy - (b.size === 2 ? 42 : 30);
+
+          const timerText = `${activeCons.kind === 'build' ? '🔨' : '⬆ Lv.' + activeCons.targetLevel} ${formatBuildDuration(activeCons.remainingGameMinutes)}`;
+          ctx.font = '700 9.5px "Plus Jakarta Sans", sans-serif';
+          const tw = ctx.measureText(timerText).width;
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+          ctx.strokeStyle = '#fbbf24';
+          ctx.lineWidth = 1.1;
+          ctx.beginPath();
+          ctx.roundRect(center.sx - tw / 2 - 6, barY - 17, tw + 12, 14, 7);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = '#fde68a';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(timerText, center.sx, barY - 10);
+
+          ctx.fillStyle = 'rgba(0, 0, 0, 0.72)';
+          ctx.beginPath();
+          ctx.roundRect(barX, barY, barW, barH, 3);
+          ctx.fill();
+          ctx.fillStyle = '#fbbf24';
+          ctx.beginPath();
+          ctx.roundRect(barX + 0.5, barY + 0.5, Math.max(2, (barW - 1) * progress), barH - 1, 2.5);
+          ctx.fill();
+        }
 
         if (b.type !== 'jalan' && b.type !== 'tembok') {
-          // Label pill (always shown on Pendopo or selected/hovered)
+          // Label pill (always shown on Balai or selected/hovered)
           if (isSel || isHov || b.type === 'pendopo') {
-            const label = `${meta.name.split(' ')[0]} Lv.${b.level}`;
+            const shortName = b.type === 'pendopo' ? 'Balai' : meta.name.split(' ')[0];
+            const label = isInitialBuild ? `${shortName} (Dibangun)` : `${shortName} Lv.${b.level}`;
             ctx.font = '700 10px "Plus Jakarta Sans", sans-serif';
             const tw = ctx.measureText(label).width;
             ctx.fillStyle = 'rgba(8, 25, 21, 0.9)';
@@ -817,8 +1143,8 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
             ctx.fillText(label, center.sx, center.sy + 22);
           }
 
-          // Garrison count badge on Barak
-          if (b.type === 'barak') {
+          // Garrison count badge on Barak (when completed)
+          if (b.type === 'barak' && b.level >= 1 && !activeCons) {
             const activeNode = s.nodes[activeNodeId];
             if (activeNode) {
               const troopsCount = totalTroops(activeNode.garrison);
@@ -837,8 +1163,8 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
             }
           }
 
-          // Floating harvest bubble
-          if (b.pendingHarvest >= 1 && meta.harvestResource) {
+          // Floating harvest bubble (hidden while under construction)
+          if (!activeCons && b.level >= 1 && b.pendingHarvest >= 1 && meta.harvestResource) {
             const amt = Math.floor(b.pendingHarvest);
             const bx = center.sx;
             const by = center.sy - 48 + bounce;
@@ -962,6 +1288,13 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
     return null;
   };
 
+  const findDepositAtTile = (gx: number, gy: number): NodeResourceDeposit | null => {
+    for (const d of nodeDeposits) {
+      if (d.quantity > 0 && d.gx === gx && d.gy === gy) return d;
+    }
+    return null;
+  };
+
   const handleMouseDown = (e: React.MouseEvent) => {
     dragRef.current = {
       active: true,
@@ -980,6 +1313,8 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
     setHoverTile(inBounds ? { gx, gy } : null);
     const hitB = inBounds ? findBuildingAtTile(gx, gy) : null;
     setHoveredBuildingUid(hitB ? hitB.uid : null);
+    const hitD = inBounds && !hitB ? findDepositAtTile(gx, gy) : null;
+    setHoveredDepositId(hitD ? hitD.id : null);
 
     if (!dragRef.current.active) return;
     const dx = e.clientX - dragRef.current.startX;
@@ -1002,9 +1337,19 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
       const meta = VILLAGE_BUILDING_META[buildType];
       const res = onPlaceBuilding(buildType, gx, gy);
       if (res.ok) {
-        spawnFeedbackAtGrid(gx, gy, meta.size, `+ ${meta.name}`, '#86efac', true);
-        if (res.uid) setSelectedUid(res.uid);
-        // Stay in build mode for rapid walls & roads, otherwise return to select
+        spawnFeedbackAtGrid(
+          gx,
+          gy,
+          meta.size,
+          `🔨 ${meta.name} (${formatBuildDuration(meta.buildMinutes)})`,
+          '#fde047',
+          true,
+        );
+        if (res.uid) {
+          setSelectedUid(res.uid);
+          setSelectedDepositId(null);
+        }
+        // Stay in build mode for rapid walls & roads if another builder slot is free
         if (buildType !== 'tembok' && buildType !== 'jalan') {
           setToolMode('select');
         }
@@ -1018,6 +1363,7 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
         if (hitB) {
           setMovingUid(hitB.uid);
           setSelectedUid(hitB.uid);
+          setSelectedDepositId(null);
         }
       } else {
         const movedB = placedBuildings.find((b) => b.uid === movingUid);
@@ -1031,42 +1377,71 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
       return;
     }
 
-    // Select mode
+    // Select mode: check building first, then resource deposit
     const hitB = findBuildingAtTile(gx, gy);
-    if (!hitB) return;
-    const meta = VILLAGE_BUILDING_META[hitB.type];
-    if (hitB.pendingHarvest >= 1 && meta.harvestResource) {
-      spawnFeedbackAtGrid(
-        hitB.gx,
-        hitB.gy,
-        hitB.size,
-        `+${Math.floor(hitB.pendingHarvest)} ${meta.icon}`,
-        '#fde047',
-        true,
-      );
-      onHarvestBuilding(hitB.uid);
+    if (hitB) {
+      const meta = VILLAGE_BUILDING_META[hitB.type];
+      if (hitB.pendingHarvest >= 1 && meta.harvestResource) {
+        spawnFeedbackAtGrid(
+          hitB.gx,
+          hitB.gy,
+          hitB.size,
+          `+${Math.floor(hitB.pendingHarvest)} ${meta.icon}`,
+          '#fde047',
+          true,
+        );
+        onHarvestBuilding(hitB.uid);
+      }
+      setSelectedUid(hitB.uid);
+      setSelectedDepositId(null);
+      return;
     }
-    setSelectedUid(hitB.uid);
+
+    const hitD = findDepositAtTile(gx, gy);
+    if (hitD) {
+      setSelectedDepositId(hitD.id);
+      setSelectedUid(null);
+    }
   };
+
+  const clampZoom = (val: number) =>
+    Math.max(MIN_USER_ZOOM, Math.min(MAX_USER_ZOOM, Math.round(val * 100) / 100));
 
   const handleWheel = (e: React.WheelEvent) => {
     e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.1 : 0.9;
-    setUserZoom((z) => {
-      const next = Math.max(1, Math.min(1.75, Math.round(z * factor * 100) / 100));
-      if (next === 1) setPanOffset({ x: 0, y: 0 });
-      return next;
-    });
+    const factor = e.deltaY < 0 ? 1.12 : 0.89;
+    setUserZoom((z) => clampZoom(z * factor));
   };
 
   const totalPendingHarvest = Math.floor(
     placedBuildings.reduce((sum, b) => sum + b.pendingHarvest, 0),
   );
-  const pendopoLevel =
-    placedBuildings.find((b) => b.type === 'pendopo')?.level ?? 1;
+  const balaiBuilding = placedBuildings.find((b) => b.type === 'pendopo') ?? null;
+  const balaiLevel = getVillageBalaiLevel(villageData);
+  const villageTier = normalizeVillageTier(villageData?.tier);
+  const activeConstructions = villageData?.activeConstructions ?? [];
+  const maxBuilderSlots = getVillageBuilderSlotCount(villageTier);
+  const usedBuilderSlots = activeConstructions.length;
+  const freeBuilderSlots = Math.max(0, maxBuilderSlots - usedBuilderSlots);
+  const hasWaterfront = useMemo(() => villageHasWaterfront(tileRows), [tileRows]);
+  const tierUpStatus = useMemo(
+    () => (villageData ? getVillageTierUpStatus(villageData) : null),
+    [villageData],
+  );
+
   const selectedBuilding =
     placedBuildings.find((b) => b.uid === selectedUid) ?? null;
+  const selectedDeposit =
+    nodeDeposits.find((d) => d.id === selectedDepositId) ?? null;
+  const hasRightDrawer = Boolean(selectedBuilding || selectedDeposit);
   const selectedMeta = selectedBuilding ? VILLAGE_BUILDING_META[selectedBuilding.type] : null;
+  const selectedConstruction = selectedBuilding
+    ? activeConstructions.find((c) => c.buildingUid === selectedBuilding.uid) ?? null
+    : null;
+  const selectedUpgradeCheck =
+    selectedBuilding && villageData
+      ? getBuildingUpgradeCheck(state, villageData, selectedBuilding)
+      : null;
 
   const playerFactionDef = FACTIONS_BY_ID[state.playerFactionId];
   const playerFactionState = state.factions[state.playerFactionId];
@@ -1105,6 +1480,7 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
           dragRef.current.active = false;
           setHoverTile(null);
           setHoveredBuildingUid(null);
+          setHoveredDepositId(null);
         }}
         style={{
           width: '100%',
@@ -1115,131 +1491,339 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
               ? 'crosshair'
               : toolMode === 'move'
                 ? 'move'
-                : hoveredBuildingUid
+                : hoveredBuildingUid || hoveredDepositId
                   ? 'pointer'
-                  : userZoom > 1
-                    ? 'grab'
-                    : 'default',
+                  : 'grab',
         }}
       />
 
-      {/* Village Header Pill with CoC Layout Defense & Synergy Scores */}
+      {/* Village Header Pill with Balai Level, Tier, Builder Slots, Defense & Synergy */}
       <div
-        className="panel-surface"
         style={{
           position: 'absolute',
           top: 12,
           left: 14,
-          padding: '8px 14px',
-          borderRadius: 12,
           display: 'flex',
-          alignItems: 'center',
-          gap: 10,
+          flexDirection: 'column',
+          gap: 8,
           zIndex: 18,
+          maxWidth: 'calc(100vw - 390px)',
         }}
       >
-        <span style={{ fontSize: 22 }}>{playerFactionDef.crest}</span>
-        <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <span style={{ fontWeight: 700, fontSize: 14, color: 'var(--gold-bright)' }}>
-              {villageDisplayName}
-            </span>
-            {!isHomeNode && (
-              <span
+        <div
+          className="panel-surface"
+          style={{
+            padding: '8px 14px',
+            borderRadius: 12,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+            flexWrap: 'wrap',
+          }}
+        >
+          <span style={{ fontSize: 22 }}>{playerFactionDef.crest}</span>
+          <div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+              <span style={{ fontWeight: 700, fontSize: 14, color: 'var(--gold-bright)' }}>
+                {villageDisplayName}
+              </span>
+              <button
+                type="button"
+                onClick={() => balaiBuilding && setSelectedUid(balaiBuilding.uid)}
+                title="Klik untuk membuka Balai Agung & syarat naik tier"
                 style={{
                   fontSize: 10,
                   fontWeight: 700,
                   padding: '2px 7px',
                   borderRadius: 6,
-                  background: 'rgba(56, 189, 248, 0.18)',
-                  border: '1px solid rgba(56, 189, 248, 0.55)',
-                  color: '#bae6fd',
+                  background: 'rgba(212, 168, 83, 0.2)',
+                  border: '1px solid rgba(212, 168, 83, 0.65)',
+                  color: '#fde68a',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
                 }}
               >
-                Bukan Desa Utama
-              </span>
-            )}
-            {targetNode && (
+                <Landmark size={11} aria-hidden="true" />
+                {VILLAGE_TIER_LABELS[villageTier]} • Balai Lv.{balaiLevel}
+              </button>
               <span
+                title={
+                  freeBuilderSlots > 0
+                    ? `${freeBuilderSlots} dari ${maxBuilderSlots} slot tukang tersedia`
+                    : `Semua slot tukang sedang sibuk (${usedBuilderSlots}/${maxBuilderSlots})`
+                }
                 style={{
                   fontSize: 10,
+                  fontWeight: 700,
                   padding: '2px 7px',
                   borderRadius: 6,
-                  background: `${TERRAIN_DEFS[targetNode.terrain].color}33`,
-                  border: `1px solid ${TERRAIN_DEFS[targetNode.terrain].color}88`,
-                  color: '#f8fafc',
+                  background:
+                    freeBuilderSlots > 0
+                      ? 'rgba(34, 197, 94, 0.18)'
+                      : 'rgba(239, 68, 68, 0.22)',
+                  border:
+                    freeBuilderSlots > 0
+                      ? '1px solid rgba(34, 197, 94, 0.55)'
+                      : '1px solid rgba(248, 113, 113, 0.65)',
+                  color: freeBuilderSlots > 0 ? '#86efac' : '#fecaca',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
                 }}
               >
-                {TERRAIN_DEFS[targetNode.terrain].icon} {TERRAIN_DEFS[targetNode.terrain].name}
-                {targetNode.riverside ? ' • 〰️ Tepi Sungai' : ''}
+                <Wrench size={11} aria-hidden="true" />
+                Tukang: {freeBuilderSlots}/{maxBuilderSlots} Tersedia
               </span>
-            )}
-          </div>
-          <div style={{ fontSize: 11, color: 'var(--parchment-muted)' }}>
-            Node: <strong style={{ color: '#e2e8f0' }}>{nodeDisplayName}</strong> • {playerFactionDef.name} • Jabatan:{' '}
-            <strong style={{ color: '#86efac' }}>{state.playerVillage.role}</strong> • 🛡️ Base{' '}
-            <strong style={{ color: '#93c5fd' }}>{layoutStats.baseDefenseScore}</strong> • ✨
-            Sinergi <strong style={{ color: '#fde047' }}>+{layoutStats.adjacencyBonusPct}%</strong>
+              {!isHomeNode && (
+                <span
+                  style={{
+                    fontSize: 10,
+                    fontWeight: 700,
+                    padding: '2px 7px',
+                    borderRadius: 6,
+                    background: 'rgba(56, 189, 248, 0.18)',
+                    border: '1px solid rgba(56, 189, 248, 0.55)',
+                    color: '#bae6fd',
+                  }}
+                >
+                  Bukan Desa Utama
+                </span>
+              )}
+              {targetNode && (
+                <span
+                  style={{
+                    fontSize: 10,
+                    padding: '2px 7px',
+                    borderRadius: 6,
+                    background: `${TERRAIN_DEFS[targetNode.terrain].color}33`,
+                    border: `1px solid ${TERRAIN_DEFS[targetNode.terrain].color}88`,
+                    color: '#f8fafc',
+                  }}
+                >
+                  {TERRAIN_DEFS[targetNode.terrain].icon} {TERRAIN_DEFS[targetNode.terrain].name}
+                  {targetNode.riverside ? ' • 〰️ Tepi Sungai' : ''}
+                </span>
+              )}
+            </div>
+            <div style={{ fontSize: 11, color: 'var(--parchment-muted)', marginTop: 2 }}>
+              Node: <strong style={{ color: '#e2e8f0' }}>{nodeDisplayName}</strong> • {playerFactionDef.name} • Jabatan:{' '}
+              <strong style={{ color: '#86efac' }}>{state.playerVillage.role}</strong> • 🛡️ Base{' '}
+              <strong style={{ color: '#93c5fd' }}>{layoutStats.baseDefenseScore}</strong> • ✨
+              Sinergi <strong style={{ color: '#fde047' }}>+{layoutStats.adjacencyBonusPct}%</strong>
+            </div>
           </div>
         </div>
+
+        {/* Active Builder Queue Strip */}
+        {activeConstructions.length > 0 && (
+          <div
+            className="panel-surface"
+            style={{
+              padding: '7px 10px',
+              borderRadius: 10,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 5,
+              maxWidth: 340,
+              borderColor: 'rgba(251, 191, 36, 0.5)',
+            }}
+          >
+            <div
+              style={{
+                fontSize: 10,
+                fontWeight: 700,
+                color: '#fde68a',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+              }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <Hammer size={11} aria-hidden="true" />
+                Pekerjaan Tukang ({usedBuilderSlots}/{maxBuilderSlots} Slot Aktif)
+              </span>
+              {state.speed === 0 && <span style={{ color: '#fca5a5' }}>Jeda</span>}
+            </div>
+            {activeConstructions.map((c) => {
+              const m = VILLAGE_BUILDING_META[c.buildingType];
+              const pct = Math.max(
+                0,
+                Math.min(100, Math.round((1 - c.remainingGameMinutes / Math.max(1, c.totalGameMinutes)) * 100)),
+              );
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => setSelectedUid(c.buildingUid)}
+                  style={{
+                    background: 'rgba(0,0,0,0.28)',
+                    border: '1px solid rgba(251, 191, 36, 0.25)',
+                    borderRadius: 7,
+                    padding: '5px 8px',
+                    textAlign: 'left',
+                    color: 'var(--parchment)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 4,
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11 }}>
+                    <span style={{ fontWeight: 600 }}>
+                      {m.icon} {m.name} {c.kind === 'build' ? '(Baru)' : `→ Lv.${c.targetLevel}`}
+                    </span>
+                    <span style={{ color: '#fde047', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                      <Clock size={10} aria-hidden="true" />
+                      {formatBuildDuration(c.remainingGameMinutes)}
+                    </span>
+                  </div>
+                  <div style={{ height: 4, background: 'rgba(255,255,255,0.1)', borderRadius: 99, overflow: 'hidden' }}>
+                    <div
+                      style={{
+                        width: `${pct}%`,
+                        height: '100%',
+                        background: 'linear-gradient(90deg, #f59e0b, #fde047)',
+                        transition: 'width 0.25s linear',
+                      }}
+                    />
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Build Catalog Tray (visible in CoC Build mode) */}
       {toolMode === 'build' && (
         <div
-          className="panel-surface"
           style={{
             position: 'absolute',
             bottom: 68,
             left: '50%',
             transform: 'translateX(-50%)',
             maxWidth: 'calc(100vw - 380px)',
-            overflowX: 'auto',
-            padding: '8px 10px',
-            borderRadius: 12,
             display: 'flex',
-            gap: 8,
+            flexDirection: 'column',
+            alignItems: 'center',
+            gap: 6,
             zIndex: 26,
           }}
         >
-          {BUILD_CATALOG_ORDER.map((id) => {
-            const meta = VILLAGE_BUILDING_META[id];
-            const count = placedBuildings.filter((b) => b.type === id).length;
-            const limit = meta.maxCount(pendopoLevel);
-            const active = buildType === id;
-            const costStr = Object.entries(meta.baseCost)
-              .map(([k, v]) => `${v} ${k}`)
-              .join(', ');
-            return (
-              <button
-                key={id}
-                disabled={count >= limit}
-                onClick={() => setBuildType(id)}
-                style={{
-                  minWidth: 118,
-                  padding: '6px 8px',
-                  borderRadius: 9,
-                  textAlign: 'left',
-                  background: active ? 'rgba(212, 168, 83, 0.24)' : 'rgba(0,0,0,0.28)',
-                  border: active ? '1px solid #fde047' : '1px solid rgba(255,255,255,0.12)',
-                  color: 'var(--parchment)',
-                  flexShrink: 0,
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, fontWeight: 700 }}>
-                  <span>
-                    {meta.icon} {meta.name.split(' ')[0]}
-                  </span>
-                  <span style={{ fontSize: 10, color: count >= limit ? '#fca5a5' : '#86efac' }}>
-                    {count}/{limit}
-                  </span>
-                </div>
-                <div style={{ fontSize: 9.5, color: 'var(--parchment-muted)', marginTop: 2 }}>
-                  {meta.size}×{meta.size} • {costStr}
-                </div>
-              </button>
-            );
-          })}
+          {freeBuilderSlots === 0 && (
+            <div
+              className="panel-surface"
+              style={{
+                padding: '5px 12px',
+                borderRadius: 999,
+                fontSize: 11,
+                fontWeight: 600,
+                color: '#fecaca',
+                borderColor: '#f87171',
+                background: 'rgba(127, 29, 29, 0.92)',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 6,
+              }}
+            >
+              <AlertTriangle size={13} aria-hidden="true" />
+              Semua slot tukang sedang sibuk ({usedBuilderSlots}/{maxBuilderSlots}). Tunggu pembangunan selesai atau naikkan tier desa.
+            </div>
+          )}
+
+          <div
+            className="panel-surface"
+            style={{
+              width: '100%',
+              overflowX: 'auto',
+              padding: '8px 10px',
+              borderRadius: 12,
+              display: 'flex',
+              gap: 8,
+            }}
+          >
+            {BUILD_CATALOG_ORDER.map((id) => {
+              const meta = VILLAGE_BUILDING_META[id];
+              const count = placedBuildings.filter((b) => b.type === id).length;
+              const limit = meta.maxCount(balaiLevel);
+              const isLockedByBalai =
+                meta.unlockBalaiLevel > balaiLevel ||
+                VILLAGE_TIER_ORDER[meta.unlockTier] > VILLAGE_TIER_ORDER[villageTier];
+              const isInlandBlocked = id === 'pelabuhan' && !hasWaterfront;
+              const isMaxed = count >= limit;
+              const disabled = isLockedByBalai || isInlandBlocked || isMaxed;
+              const active = buildType === id && !disabled;
+              const costStr = Object.entries(meta.baseCost)
+                .map(([k, v]) => `${v} ${k}`)
+                .join(', ');
+              const lockHint = isLockedByBalai
+                ? `Terkunci — Upgrade Balai Agung ke Lv.${meta.unlockBalaiLevel} (${VILLAGE_TIER_LABELS[meta.unlockTier]})`
+                : isInlandBlocked
+                  ? 'Wilayah daratan ini tidak memiliki tepi sungai/pesisir untuk Dermaga'
+                  : isMaxed
+                    ? `Batas ${meta.name} (${limit}) tercapai — Upgrade Balai Agung untuk menambah batas`
+                    : `${meta.name} (${meta.size}×${meta.size}) • Durasi ${formatBuildDuration(meta.buildMinutes)}`;
+
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  disabled={disabled}
+                  title={lockHint}
+                  onClick={() => setBuildType(id)}
+                  style={{
+                    minWidth: 132,
+                    padding: '6px 8px',
+                    borderRadius: 9,
+                    textAlign: 'left',
+                    background: active ? 'rgba(212, 168, 83, 0.24)' : 'rgba(0,0,0,0.32)',
+                    border: active
+                      ? '1px solid #fde047'
+                      : isLockedByBalai
+                        ? '1px solid rgba(251, 191, 36, 0.24)'
+                        : '1px solid rgba(255,255,255,0.12)',
+                    color: 'var(--parchment)',
+                    flexShrink: 0,
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11.5, fontWeight: 700, gap: 4 }}>
+                    <span style={{ whiteSpace: 'nowrap' }}>
+                      {meta.icon} {meta.name.split(' ')[0]}
+                    </span>
+                    {isLockedByBalai ? (
+                      <span
+                        style={{
+                          fontSize: 9.5,
+                          color: '#fcd34d',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 2,
+                        }}
+                      >
+                        <Lock size={9} aria-hidden="true" /> Lv.{meta.unlockBalaiLevel}
+                      </span>
+                    ) : isInlandBlocked ? (
+                      <span style={{ fontSize: 9.5, color: '#fca5a5' }}>Butuh Air</span>
+                    ) : (
+                      <span style={{ fontSize: 10, color: isMaxed ? '#fca5a5' : '#86efac' }}>
+                        {count}/{limit}
+                      </span>
+                    )}
+                  </div>
+                  <div style={{ fontSize: 9.5, color: 'var(--parchment-muted)', marginTop: 2 }}>
+                    {isLockedByBalai
+                      ? `Butuh Balai Lv.${meta.unlockBalaiLevel} (${VILLAGE_TIER_LABELS[meta.unlockTier]})`
+                      : `${meta.size}×${meta.size} • ${formatBuildDuration(meta.buildMinutes)}`}
+                  </div>
+                  {!isLockedByBalai && (
+                    <div style={{ fontSize: 9, color: 'rgba(200,190,167,0.85)', marginTop: 1 }}>
+                      {costStr}
+                    </div>
+                  )}
+                </button>
+              );
+            })}
+          </div>
         </div>
       )}
 
@@ -1367,29 +1951,76 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
         )}
       </div>
 
-      {userZoom > 1 && (
+      {/* Enlarged Interior Camera Zoom Controls */}
+      <div
+        className="panel-surface"
+        style={{
+          position: 'absolute',
+          bottom: 16,
+          right: hasRightDrawer ? 364 : 16,
+          padding: '4px 6px',
+          borderRadius: 10,
+          display: 'flex',
+          alignItems: 'center',
+          gap: 4,
+          zIndex: 20,
+        }}
+      >
         <button
-          onClick={() => {
-            setUserZoom(1);
-            setPanOffset({ x: 0, y: 0 });
-          }}
+          type="button"
+          onClick={() => setUserZoom((z) => clampZoom(z - 0.2))}
+          disabled={userZoom <= MIN_USER_ZOOM}
           className="btn-ghost"
+          aria-label="Perkecil kamera"
+          title="Perkecil tampilan"
+          style={{ padding: '4px 6px', borderRadius: 6, display: 'inline-flex', alignItems: 'center' }}
+        >
+          <ZoomOut size={14} aria-hidden="true" />
+        </button>
+        <span
           style={{
-            position: 'absolute',
-            bottom: 16,
-            right: selectedBuilding ? 364 : 16,
-            padding: '6px 10px',
-            borderRadius: 8,
+            minWidth: 42,
+            textAlign: 'center',
             fontSize: 11,
-            display: 'flex',
-            alignItems: 'center',
-            gap: 5,
-            zIndex: 20,
+            fontWeight: 700,
+            color: 'var(--gold-bright)',
           }}
         >
-          <LocateFixed size={14} /> Reset Kamera
+          {Math.round(userZoom * 100)}%
+        </span>
+        <button
+          type="button"
+          onClick={() => setUserZoom((z) => clampZoom(z + 0.2))}
+          disabled={userZoom >= MAX_USER_ZOOM}
+          className="btn-ghost"
+          aria-label="Perbesar kamera"
+          title="Perbesar tampilan"
+          style={{ padding: '4px 6px', borderRadius: 6, display: 'inline-flex', alignItems: 'center' }}
+        >
+          <ZoomIn size={14} aria-hidden="true" />
         </button>
-      )}
+        {(userZoom !== DEFAULT_USER_ZOOM || panOffset.x !== 0 || panOffset.y !== 0) && (
+          <button
+            type="button"
+            onClick={() => {
+              setUserZoom(DEFAULT_USER_ZOOM);
+              setPanOffset({ x: 0, y: 0 });
+            }}
+            className="btn-ghost"
+            title="Kembalikan posisi & zoom bawaan"
+            style={{
+              padding: '4px 8px',
+              borderRadius: 6,
+              fontSize: 11,
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 4,
+            }}
+          >
+            <LocateFixed size={13} aria-hidden="true" /> Reset
+          </button>
+        )}
+      </div>
 
       {/* Disaster Banner */}
       {targetDisaster && (
@@ -1443,7 +2074,10 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
               <span style={{ fontSize: 26 }}>{selectedMeta.icon}</span>
               <div>
                 <div style={{ fontSize: 10, color: 'var(--gold)', fontWeight: 700 }}>
-                  {selectedBuilding.size}×{selectedBuilding.size} PETAK ({selectedBuilding.gx},{selectedBuilding.gy}) • LV.{selectedBuilding.level}/{selectedMeta.maxLevel}
+                  {selectedBuilding.size}×{selectedBuilding.size} PETAK ({selectedBuilding.gx},{selectedBuilding.gy}) •{' '}
+                  {selectedBuilding.level <= 0
+                    ? 'SEDANG DIBANGUN'
+                    : `LV.${selectedBuilding.level}/${selectedMeta.maxLevel}`}
                 </div>
                 <h3 className="font-display" style={{ margin: 0, fontSize: 17, color: 'var(--gold-bright)' }}>
                   {selectedMeta.name}
@@ -1467,9 +2101,63 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
               {selectedMeta.description}
             </p>
 
+            {/* Active Construction Progress Card */}
+            {selectedConstruction && (() => {
+              const pct = Math.max(
+                0,
+                Math.min(
+                  100,
+                  Math.round(
+                    (1 - selectedConstruction.remainingGameMinutes / Math.max(1, selectedConstruction.totalGameMinutes)) * 100,
+                  ),
+                ),
+              );
+              return (
+                <div
+                  style={{
+                    background: 'rgba(245, 158, 11, 0.16)',
+                    border: '1px solid rgba(251, 191, 36, 0.6)',
+                    borderRadius: 10,
+                    padding: 10,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 6,
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12 }}>
+                    <span style={{ fontWeight: 700, color: '#fde68a', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                      <Hammer size={13} aria-hidden="true" />
+                      {selectedConstruction.kind === 'build'
+                        ? 'Sedang Dibangun (Lv.1)'
+                        : `Sedang Upgrade → Lv.${selectedConstruction.targetLevel}`}
+                    </span>
+                    <span style={{ fontWeight: 700, color: '#fef08a', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                      <Clock size={12} aria-hidden="true" />
+                      {formatBuildDuration(selectedConstruction.remainingGameMinutes)}
+                    </span>
+                  </div>
+                  <div style={{ height: 6, background: 'rgba(0,0,0,0.35)', borderRadius: 99, overflow: 'hidden' }}>
+                    <div
+                      style={{
+                        width: `${pct}%`,
+                        height: '100%',
+                        background: 'linear-gradient(90deg, #f59e0b, #fde047)',
+                        transition: 'width 0.25s linear',
+                      }}
+                    />
+                  </div>
+                  <div style={{ fontSize: 10.5, color: 'var(--parchment-muted)' }}>
+                    Menggunakan 1 slot tukang ({usedBuilderSlots}/{maxBuilderSlots} aktif). Progres: {pct}%.
+                  </div>
+                </div>
+              );
+            })()}
+
             {/* Quick CoC Layout Controls (Move / Demolish) */}
             <div style={{ display: 'grid', gridTemplateColumns: selectedBuilding.type === 'pendopo' ? '1fr' : '1fr 1fr', gap: 8 }}>
               <button
+                disabled={Boolean(selectedConstruction)}
+                title={selectedConstruction ? 'Tunggu pembangunan selesai untuk memindahkan' : 'Pindahkan lokasi bangunan'}
                 onClick={() => {
                   setToolMode('move');
                   setMovingUid(selectedBuilding.uid);
@@ -1481,6 +2169,8 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
               </button>
               {selectedBuilding.type !== 'pendopo' && (
                 <button
+                  disabled={Boolean(selectedConstruction)}
+                  title={selectedConstruction ? 'Tunggu pembangunan selesai untuk membongkar' : 'Bongkar dan kembalikan 50% bahan'}
                   onClick={() => {
                     const ok = onDemolishBuilding(selectedBuilding.uid);
                     if (ok) setSelectedUid(null);
@@ -1580,6 +2270,14 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
                         </strong>
                       </div>
                     )}
+                    {bd.depositBonusMult > 1 && bd.depositBonusLabel && (
+                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                        <span style={{ color: 'var(--parchment-muted)' }}>
+                          Deposit Terdekat ({bd.depositBonusLabel})
+                        </span>
+                        <strong style={{ color: '#86efac' }}>{pctText(bd.depositBonusMult)}</strong>
+                      </div>
+                    )}
                     {layoutStats.adjacencyBonusPct > 0 && (
                       <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                         <span style={{ color: 'var(--parchment-muted)' }}>Sinergi Tata Desa</span>
@@ -1616,91 +2314,450 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
               );
             })()}
 
-            {/* Node Location Terrain Production Summary (shown on Pendopo) */}
+            {/* Node Location Terrain Production Summary & Interior Deposits (shown on Pendopo) */}
             {selectedBuilding.type === 'pendopo' && targetNode && (
-              <div
-                style={{
-                  background: 'rgba(5, 20, 17, 0.72)',
-                  border: `1px solid ${TERRAIN_DEFS[targetNode.terrain].color}66`,
-                  borderRadius: 10,
-                  padding: 10,
-                  fontSize: 11,
-                }}
-              >
-                <div style={{ fontWeight: 700, color: 'var(--gold-bright)', marginBottom: 4 }}>
-                  {TERRAIN_DEFS[targetNode.terrain].icon} Bonus/Penalti Terrain Desa ({TERRAIN_DEFS[targetNode.terrain].name})
-                </div>
-                {getNodeProductionModLines(targetNode).length === 0 ? (
-                  <div style={{ color: 'var(--parchment-muted)', fontSize: 10.5 }}>
-                    Produksi normal (0%) di lokasi ini.
-                  </div>
-                ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                    {getNodeProductionModLines(targetNode).map((m, i) => (
-                      <div key={i} style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10.5 }}>
-                        <span style={{ color: 'var(--parchment-muted)' }}>
-                          {RESOURCE_ICON[m.resource]} {RESOURCE_LABEL[m.resource]} ({m.label})
-                        </span>
-                        <strong style={{ color: m.mult > 1 ? '#86efac' : '#fca5a5' }}>{pctText(m.mult)}</strong>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Upgrade Card */}
-            {selectedBuilding.level < selectedMeta.maxLevel && (
-              <div style={{ background: 'rgba(255,255,255,0.04)', padding: 12, borderRadius: 10, border: '1px solid rgba(212,168,83,0.2)' }}>
-                <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--gold-bright)', marginBottom: 4 }}>
-                  Upgrade ke Lv.{selectedBuilding.level + 1}
-                </div>
-                <div style={{ fontSize: 11, color: 'var(--parchment-muted)', marginBottom: 8 }}>
-                  Biaya:{' '}
-                  {Object.entries(selectedMeta.baseCost)
-                    .map(([k, v]) => {
-                      const mult = 1 + selectedBuilding.level * 0.5;
-                      const multShip =
-                        selectedBuilding.type === 'pelabuhan' && k === 'kayu'
-                          ? playerFactionDef.modifiers.shipCostMult
-                          : 1;
-                      return `${Math.round((v ?? 0) * mult * multShip)} ${k}`;
-                    })
-                    .join(', ')}
-                </div>
-                <button
-                  onClick={() => {
-                    spawnFeedbackAtGrid(
-                      selectedBuilding.gx,
-                      selectedBuilding.gy,
-                      selectedBuilding.size,
-                      `⬆ Lv.${selectedBuilding.level + 1}`,
-                      '#86efac',
-                      true,
-                    );
-                    onUpgradeBuilding(selectedBuilding.uid);
-                  }}
-                  className="btn-gold"
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div
                   style={{
-                    width: '100%',
-                    padding: '8px 12px',
-                    borderRadius: 8,
-                    fontSize: 12,
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: 6,
+                    background: 'rgba(5, 20, 17, 0.72)',
+                    border: `1px solid ${TERRAIN_DEFS[targetNode.terrain].color}66`,
+                    borderRadius: 10,
+                    padding: 10,
+                    fontSize: 11,
                   }}
                 >
-                  <ArrowUpCircle size={15} />
-                  Upgrade (+25 Poin Kontribusi)
-                </button>
+                  <div style={{ fontWeight: 700, color: 'var(--gold-bright)', marginBottom: 4 }}>
+                    {TERRAIN_DEFS[targetNode.terrain].icon} Bonus/Penalti Terrain Desa ({TERRAIN_DEFS[targetNode.terrain].name})
+                  </div>
+                  {getNodeProductionModLines(targetNode).length === 0 ? (
+                    <div style={{ color: 'var(--parchment-muted)', fontSize: 10.5 }}>
+                      Produksi normal (0%) di lokasi ini.
+                    </div>
+                  ) : (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                      {getNodeProductionModLines(targetNode).map((m, i) => (
+                        <div key={i} style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10.5 }}>
+                          <span style={{ color: 'var(--parchment-muted)' }}>
+                            {RESOURCE_ICON[m.resource]} {RESOURCE_LABEL[m.resource]} ({m.label})
+                          </span>
+                          <strong style={{ color: m.mult > 1 ? '#86efac' : '#fca5a5' }}>{pctText(m.mult)}</strong>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Interior Resource Deposits List */}
+                <div
+                  style={{
+                    background: 'rgba(0,0,0,0.26)',
+                    border: '1px solid rgba(212,168,83,0.26)',
+                    borderRadius: 10,
+                    padding: 10,
+                    fontSize: 11,
+                  }}
+                >
+                  <div
+                    style={{
+                      fontWeight: 700,
+                      color: 'var(--gold-bright)',
+                      marginBottom: 6,
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                    }}
+                  >
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                      <Gem size={12} aria-hidden="true" /> Deposit Sumber Daya Interior
+                    </span>
+                    <span style={{ fontSize: 10, color: 'var(--parchment-muted)', fontWeight: 600 }}>
+                      {nodeDeposits.length} titik • Grid {VILLAGE_GRID_COLS}×{VILLAGE_GRID_ROWS}
+                    </span>
+                  </div>
+                  {nodeDeposits.length === 0 ? (
+                    <div style={{ color: 'var(--parchment-muted)', fontSize: 10.5 }}>
+                      Belum ada deposit terdeteksi di wilayah ini.
+                    </div>
+                  ) : (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                      {nodeDeposits.map((dep) => {
+                        const dMeta = DEPOSIT_META[dep.type];
+                        const tileInfo = VILLAGE_TILE_INFO[dep.terrainTile];
+                        return (
+                          <button
+                            key={dep.id}
+                            type="button"
+                            onClick={() => {
+                              setSelectedDepositId(dep.id);
+                              setSelectedUid(null);
+                            }}
+                            style={{
+                              display: 'flex',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                              padding: '5px 8px',
+                              borderRadius: 7,
+                              background: 'rgba(255,255,255,0.04)',
+                              border: `1px solid ${dMeta.color}55`,
+                              color: 'var(--parchment)',
+                              textAlign: 'left',
+                              fontSize: 10.5,
+                            }}
+                          >
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                              <span style={{ color: dMeta.accentColor, display: 'inline-flex' }}>
+                                {renderDepositIcon(dep.type, 13)}
+                              </span>
+                              <span>
+                                <strong style={{ color: '#fff' }}>{dMeta.shortName}</strong>{' '}
+                                <span style={{ color: 'var(--parchment-muted)', fontSize: 9.5 }}>
+                                  ({tileInfo.name} • {dep.gx},{dep.gy})
+                                </span>
+                              </span>
+                            </span>
+                            <strong style={{ color: dMeta.accentColor }}>
+                              {dep.quantity} {dMeta.unitLabel}
+                            </strong>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               </div>
             )}
 
-            {/* Special Panel for Pendopo */}
+            {/* Upgrade Card (with Balai Master Key cap, Tier-Up interior gate, & Builder slots) */}
+            {selectedBuilding.level > 0 && selectedBuilding.level < selectedMeta.maxLevel && selectedUpgradeCheck && (() => {
+              const nextLvl = selectedBuilding.level + 1;
+              const check = selectedUpgradeCheck;
+              const costStr = Object.entries(check.cost)
+                .map(([k, v]) => `${v} ${k}`)
+                .join(', ');
+              const balaiUnlocksNext =
+                selectedBuilding.type === 'pendopo' ? getUnlockedBuildingsAtBalaiLevel(nextLvl) : [];
+              const nextSlotCount =
+                check.isTierUp && check.nextTier ? getVillageBuilderSlotCount(check.nextTier) : null;
+
+              return (
+                <div
+                  style={{
+                    background: 'rgba(255,255,255,0.04)',
+                    padding: 12,
+                    borderRadius: 10,
+                    border:
+                      check.blockedBy === 'balai_cap' || check.blockedBy === 'tier_interior'
+                        ? '1px solid rgba(251, 191, 36, 0.45)'
+                        : check.blockedBy === 'builder_full'
+                          ? '1px solid rgba(248, 113, 113, 0.5)'
+                          : '1px solid rgba(212,168,83,0.24)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                    <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--gold-bright)' }}>
+                      {check.isTierUp && check.nextTier
+                        ? `Naik Tier ke ${VILLAGE_TIER_LABELS[check.nextTier]} (Balai Lv.${nextLvl})`
+                        : `Upgrade ke Lv.${nextLvl}`}
+                    </div>
+                    <span
+                      style={{
+                        fontSize: 10.5,
+                        color: '#fde68a',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 4,
+                        fontWeight: 600,
+                      }}
+                    >
+                      <Clock size={11} aria-hidden="true" />
+                      {formatBuildDuration(check.durationMinutes)}
+                    </span>
+                  </div>
+
+                  <div style={{ fontSize: 11, color: 'var(--parchment-muted)' }}>
+                    Biaya: <strong style={{ color: 'var(--parchment)' }}>{costStr}</strong>
+                  </div>
+
+                  {/* Preview of what upgrading Balai Agung unlocks */}
+                  {selectedBuilding.type === 'pendopo' && (
+                    <div
+                      style={{
+                        fontSize: 10.5,
+                        color: '#bbf7d0',
+                        background: 'rgba(16, 185, 129, 0.12)',
+                        border: '1px solid rgba(16, 185, 129, 0.3)',
+                        borderRadius: 8,
+                        padding: '6px 8px',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 3,
+                      }}
+                    >
+                      <div style={{ fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                        <Sparkles size={11} aria-hidden="true" /> Hadiah Balai Lv.{nextLvl}:
+                      </div>
+                      <div>• Batas level semua bangunan naik ke <strong>Lv.{nextLvl}</strong></div>
+                      {balaiUnlocksNext.length > 0 && (
+                        <div>
+                          • Membuka bangunan baru:{' '}
+                          <strong>
+                            {balaiUnlocksNext.map((id) => VILLAGE_BUILDING_META[id].name).join(', ')}
+                          </strong>
+                        </div>
+                      )}
+                      {nextSlotCount && (
+                        <div>
+                          • Slot Tukang bertambah menjadi <strong>{nextSlotCount} slot</strong>!
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Blocked reason banners in clear Indonesian */}
+                  {!check.canUpgrade && check.reason && check.blockedBy !== 'constructing' && (
+                    <div
+                      style={{
+                        fontSize: 11,
+                        lineHeight: 1.45,
+                        padding: '7px 9px',
+                        borderRadius: 8,
+                        background:
+                          check.blockedBy === 'builder_full' || check.blockedBy === 'tier_interior'
+                            ? 'rgba(185, 28, 28, 0.22)'
+                            : 'rgba(245, 158, 11, 0.16)',
+                        border:
+                          check.blockedBy === 'builder_full' || check.blockedBy === 'tier_interior'
+                            ? '1px solid rgba(248, 113, 113, 0.55)'
+                            : '1px solid rgba(251, 191, 36, 0.55)',
+                        color:
+                          check.blockedBy === 'builder_full' || check.blockedBy === 'tier_interior'
+                            ? '#fecaca'
+                            : '#fde68a',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 6,
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'flex-start', gap: 6 }}>
+                        {check.blockedBy === 'balai_cap' ? (
+                          <Lock size={13} style={{ flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+                        ) : (
+                          <AlertTriangle size={13} style={{ flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+                        )}
+                        <span>{check.reason}</span>
+                      </div>
+                      {check.blockedBy === 'balai_cap' && balaiBuilding && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedUid(balaiBuilding.uid)}
+                          className="btn-ghost"
+                          style={{
+                            padding: '4px 8px',
+                            borderRadius: 6,
+                            fontSize: 10.5,
+                            alignSelf: 'flex-start',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 4,
+                          }}
+                        >
+                          <Landmark size={11} aria-hidden="true" /> Buka Balai Agung (Lv.{balaiLevel})
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={!check.canUpgrade}
+                    title={check.reason ?? 'Mulai proses peningkatan'}
+                    onClick={() => {
+                      const ok = onUpgradeBuilding(selectedBuilding.uid);
+                      if (ok) {
+                        spawnFeedbackAtGrid(
+                          selectedBuilding.gx,
+                          selectedBuilding.gy,
+                          selectedBuilding.size,
+                          `🔨 Lv.${nextLvl} (${formatBuildDuration(check.durationMinutes)})`,
+                          '#fde047',
+                          true,
+                        );
+                      }
+                    }}
+                    className="btn-gold"
+                    style={{
+                      width: '100%',
+                      padding: '8px 12px',
+                      borderRadius: 8,
+                      fontSize: 12,
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: 6,
+                    }}
+                  >
+                    {check.blockedBy === 'balai_cap' ? (
+                      <>
+                        <Lock size={14} aria-hidden="true" />
+                        Butuh Balai Agung Lv.{nextLvl}
+                      </>
+                    ) : check.blockedBy === 'tier_interior' ? (
+                      <>
+                        <Lock size={14} aria-hidden="true" />
+                        Lengkapi Bangunan {VILLAGE_TIER_LABELS[villageTier]} Dulu
+                      </>
+                    ) : check.blockedBy === 'builder_full' ? (
+                      <>
+                        <Wrench size={14} aria-hidden="true" />
+                        Slot Tukang Penuh ({usedBuilderSlots}/{maxBuilderSlots})
+                      </>
+                    ) : check.isTierUp && check.nextTier ? (
+                      <>
+                        <ArrowUpCircle size={15} aria-hidden="true" />
+                        Naik Tier → {VILLAGE_TIER_LABELS[check.nextTier]} (+25 Poin)
+                      </>
+                    ) : (
+                      <>
+                        <ArrowUpCircle size={15} aria-hidden="true" />
+                        Upgrade ke Lv.{nextLvl} (+25 Poin)
+                      </>
+                    )}
+                  </button>
+                </div>
+              );
+            })()}
+
+            {/* Special Panel for Balai Agung (Tier-Up Interior Checklist + Supply + Council) */}
             {selectedBuilding.type === 'pendopo' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                {/* Village Tier-Up & Interior Completion Checklist */}
+                {tierUpStatus && (
+                  <div
+                    style={{
+                      background: 'rgba(0,0,0,0.28)',
+                      border: tierUpStatus.interiorFilled
+                        ? '1px solid rgba(34, 197, 94, 0.45)'
+                        : '1px solid rgba(212, 168, 83, 0.35)',
+                      borderRadius: 10,
+                      padding: 12,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 8,
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--gold-bright)', display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <Crown size={14} aria-hidden="true" />
+                        {tierUpStatus.nextTier
+                          ? `Syarat Naik Tier: ${VILLAGE_TIER_LABELS[tierUpStatus.currentTier]} → ${VILLAGE_TIER_LABELS[tierUpStatus.nextTier]}`
+                          : `Tier Tertinggi: ${VILLAGE_TIER_LABELS[tierUpStatus.currentTier]}`}
+                      </div>
+                      <span
+                        style={{
+                          fontSize: 10.5,
+                          fontWeight: 700,
+                          color: tierUpStatus.interiorFilled ? '#86efac' : '#fde68a',
+                        }}
+                      >
+                        {tierUpStatus.builtCount}/{tierUpStatus.totalCount}
+                      </span>
+                    </div>
+
+                    <div style={{ fontSize: 10.5, color: 'var(--parchment-muted)', lineHeight: 1.45 }}>
+                      Slot Tukang saat ini: <strong style={{ color: '#fff' }}>{maxBuilderSlots}</strong> (Desa: 2 • Kadipaten: 3 • Kerajaan: 4).
+                      {tierUpStatus.nextTier && (
+                        <>
+                          {' '}Untuk naik ke <strong>{VILLAGE_TIER_LABELS[tierUpStatus.nextTier]}</strong>, Balai harus Lv.{tierUpStatus.requiredBalaiLevel} dan setiap jenis bangunan tier{' '}
+                          {VILLAGE_TIER_LABELS[tierUpStatus.currentTier]} wajib dibangun minimal 1 kali.
+                        </>
+                      )}
+                    </div>
+
+                    {tierUpStatus.nextTier && (
+                      <>
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
+                          {tierUpStatus.requirements.map((item) => {
+                            const isBuilt = item.status === 'built';
+                            const isBuilding = item.status === 'building';
+                            return (
+                              <div
+                                key={item.type}
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  gap: 5,
+                                  padding: '4px 6px',
+                                  borderRadius: 6,
+                                  fontSize: 10.5,
+                                  background: isBuilt
+                                    ? 'rgba(34, 197, 94, 0.12)'
+                                    : isBuilding
+                                      ? 'rgba(245, 158, 11, 0.14)'
+                                      : 'rgba(239, 68, 68, 0.12)',
+                                  border: isBuilt
+                                    ? '1px solid rgba(34, 197, 94, 0.3)'
+                                    : isBuilding
+                                      ? '1px solid rgba(251, 191, 36, 0.35)'
+                                      : '1px solid rgba(248, 113, 113, 0.3)',
+                                  color: isBuilt ? '#bbf7d0' : isBuilding ? '#fde68a' : '#fecaca',
+                                }}
+                              >
+                                {isBuilt ? (
+                                  <CheckCircle2 size={12} style={{ flexShrink: 0 }} aria-hidden="true" />
+                                ) : isBuilding ? (
+                                  <Clock size={12} style={{ flexShrink: 0 }} aria-hidden="true" />
+                                ) : (
+                                  <XCircle size={12} style={{ flexShrink: 0 }} aria-hidden="true" />
+                                )}
+                                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                  {item.name}
+                                  {!isBuilt && !isBuilding && item.unlockBalaiLevel > balaiLevel
+                                    ? ` (Lv.${item.unlockBalaiLevel})`
+                                    : ''}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        {tierUpStatus.unmetReasons.length > 0 ? (
+                          <div
+                            style={{
+                              fontSize: 10.5,
+                              color: '#fecaca',
+                              background: 'rgba(127, 29, 29, 0.28)',
+                              borderRadius: 7,
+                              padding: '6px 8px',
+                              lineHeight: 1.45,
+                            }}
+                          >
+                            {tierUpStatus.unmetReasons.map((r, i) => (
+                              <div key={i}>• {r}</div>
+                            ))}
+                          </div>
+                        ) : (
+                          <div
+                            style={{
+                              fontSize: 10.5,
+                              color: '#86efac',
+                              fontWeight: 600,
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: 5,
+                            }}
+                          >
+                            <CheckCircle2 size={13} aria-hidden="true" />
+                            Semua syarat interior terpenuhi! Upgrade Balai di atas untuk naik ke {VILLAGE_TIER_LABELS[tierUpStatus.nextTier]}.
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
+
                 <div
                   style={{
                     background: 'rgba(16, 185, 129, 0.12)',
@@ -1783,7 +2840,7 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
             )}
 
             {/* Special Panel for Pasar Desa */}
-            {selectedBuilding.type === 'pasar' && (
+            {selectedBuilding.type === 'pasar' && selectedBuilding.level >= 1 && (
               <div style={{ background: 'rgba(212, 168, 83, 0.1)', border: '1px solid var(--border-gold)', borderRadius: 10, padding: 12 }}>
                 <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--gold-bright)', marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}>
                   <Coins size={14} /> Perdagangan Pasar Nusantara (Lv.{selectedBuilding.level})
@@ -1824,7 +2881,7 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
             )}
 
             {/* Special Panel for Barak */}
-            {selectedBuilding.type === 'barak' && targetNode && (
+            {selectedBuilding.type === 'barak' && selectedBuilding.level >= 1 && targetNode && (
               <div style={{ background: 'rgba(0,0,0,0.24)', borderRadius: 10, padding: 12 }}>
                 <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--gold)', marginBottom: 6, display: 'flex', alignItems: 'center', gap: 6 }}>
                   <Shield size={14} /> Garnisun Siap Tempur ({totalTroops(targetNode.garrison)} org)
@@ -1867,6 +2924,184 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
           </div>
         </aside>
       )}
+      {/* Selected Resource Deposit Inspector Drawer */}
+      {!selectedBuilding && selectedDeposit && (() => {
+        const dMeta = DEPOSIT_META[selectedDeposit.type];
+        const tileInfo = VILLAGE_TILE_INFO[selectedDeposit.terrainTile];
+        const recommendedNames = dMeta.bonusBuildings
+          .map((bid) => VILLAGE_BUILDING_META[bid].name)
+          .join(', ');
+        return (
+          <aside
+            className="panel-surface drawer-panel"
+            style={{
+              position: 'absolute',
+              top: 12,
+              right: 12,
+              bottom: 12,
+              width: 342,
+              borderRadius: 14,
+              display: 'flex',
+              flexDirection: 'column',
+              zIndex: 25,
+              overflow: 'hidden',
+            }}
+          >
+            <div
+              style={{
+                padding: '12px 14px',
+                borderBottom: '1px solid var(--border-gold)',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                background: 'rgba(0,0,0,0.22)',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <div
+                  style={{
+                    width: 36,
+                    height: 36,
+                    borderRadius: 9,
+                    background: `${dMeta.color}33`,
+                    border: `1px solid ${dMeta.accentColor}`,
+                    color: dMeta.accentColor,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    flexShrink: 0,
+                  }}
+                >
+                  {renderDepositIcon(selectedDeposit.type, 18)}
+                </div>
+                <div>
+                  <div style={{ fontSize: 10, color: 'var(--gold)', fontWeight: 700 }}>
+                    DEPOSIT SUMBER DAYA • PETAK ({selectedDeposit.gx},{selectedDeposit.gy})
+                  </div>
+                  <h3 className="font-display" style={{ margin: 0, fontSize: 17, color: 'var(--gold-bright)' }}>
+                    {dMeta.name}
+                  </h3>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedDepositId(null)}
+                className="btn-ghost"
+                aria-label="Tutup panel deposit"
+                title="Tutup panel deposit"
+                style={{ padding: 5, borderRadius: 7 }}
+              >
+                <X size={15} aria-hidden="true" />
+              </button>
+            </div>
+
+            <div style={{ padding: 14, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div
+                style={{
+                  background: 'rgba(0,0,0,0.28)',
+                  border: `1px solid ${dMeta.color}66`,
+                  borderRadius: 10,
+                  padding: 12,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span style={{ fontSize: 11, color: 'var(--parchment-muted)' }}>Cadangan Tersedia</span>
+                  <strong style={{ fontSize: 16, color: dMeta.accentColor }}>
+                    {selectedDeposit.quantity} / {selectedDeposit.maxQuantity} {dMeta.unitLabel}
+                  </strong>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11 }}>
+                  <span style={{ color: 'var(--parchment-muted)' }}>Terrain Sumber</span>
+                  <strong style={{ color: '#fff' }}>
+                    {tileInfo.name} ({dMeta.terrainSource})
+                  </strong>
+                </div>
+                <div style={{ fontSize: 11, color: '#bbf7d0', lineHeight: 1.45, paddingTop: 6, borderTop: '1px solid rgba(255,255,255,0.08)' }}>
+                  {dMeta.bonusDescription}
+                </div>
+                <div style={{ fontSize: 10.5, color: 'var(--parchment-muted)' }}>
+                  Bangunan cocok di sekitar: <strong style={{ color: '#fde68a' }}>{recommendedNames}</strong>
+                </div>
+              </div>
+
+              <div
+                style={{
+                  background: 'rgba(0,0,0,0.22)',
+                  borderRadius: 10,
+                  padding: 10,
+                  fontSize: 11,
+                }}
+              >
+                <div style={{ fontWeight: 700, color: 'var(--gold)', marginBottom: 6 }}>
+                  Semua Deposit di Wilayah Ini ({nodeDeposits.length})
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  {nodeDeposits.map((dep) => {
+                    const m = DEPOSIT_META[dep.type];
+                    const active = dep.id === selectedDeposit.id;
+                    return (
+                      <button
+                        key={dep.id}
+                        type="button"
+                        onClick={() => setSelectedDepositId(dep.id)}
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          padding: '5px 8px',
+                          borderRadius: 7,
+                          background: active ? 'rgba(212, 168, 83, 0.2)' : 'rgba(255,255,255,0.04)',
+                          border: active ? '1px solid #fde047' : '1px solid rgba(255,255,255,0.08)',
+                          color: 'var(--parchment)',
+                          fontSize: 10.5,
+                        }}
+                      >
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                          <span style={{ color: m.accentColor, display: 'inline-flex' }}>
+                            {renderDepositIcon(dep.type, 12)}
+                          </span>
+                          <span>
+                            {m.shortName} ({dep.gx},{dep.gy})
+                          </span>
+                        </span>
+                        <strong style={{ color: m.accentColor }}>
+                          {dep.quantity} {m.unitLabel}
+                        </strong>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {balaiBuilding && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedUid(balaiBuilding.uid);
+                    setSelectedDepositId(null);
+                  }}
+                  className="btn-ghost"
+                  style={{
+                    width: '100%',
+                    padding: '8px 10px',
+                    borderRadius: 8,
+                    fontSize: 11.5,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 6,
+                  }}
+                >
+                  <Landmark size={13} aria-hidden="true" /> Kembali ke Balai Agung
+                </button>
+              )}
+            </div>
+          </aside>
+        );
+      })()}
     </div>
   );
 };

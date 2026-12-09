@@ -1,5 +1,5 @@
-import { getVillageTileType, isVillageTileAdjacentToWater } from '../game/terrain';
-import { PlacedVillageBuilding } from '../game/types';
+import { VILLAGE_GRID_SIZE, getVillageTileType, isVillageTileAdjacentToWater } from '../game/terrain';
+import { NodeResourceDeposit, PlacedVillageBuilding } from '../game/types';
 
 export type VillageBuildingRenderInput = Pick<
   PlacedVillageBuilding,
@@ -1122,8 +1122,8 @@ function findNearestWaterDirection(
   gy: number,
   size: 1 | 2,
   tileRows?: readonly string[],
-  gridCols = 14,
-  gridRows = 14,
+  gridCols = VILLAGE_GRID_SIZE,
+  gridRows = VILLAGE_GRID_SIZE,
 ): { du: number; dv: number } | null {
   let anyAdjacent = false;
   for (let dx = 0; dx < size && !anyAdjacent; dx++) {
@@ -1193,8 +1193,8 @@ function drawPelabuhan(
     building.gy,
     building.size,
     options?.tileRows,
-    options?.gridCols ?? 14,
-    options?.gridRows ?? 14,
+    options?.gridCols ?? VILLAGE_GRID_SIZE,
+    options?.gridRows ?? VILLAGE_GRID_SIZE,
   );
 
   iso.shadow(0.84, 0.74, 2.5);
@@ -1798,6 +1798,614 @@ function drawJalan(iso: IsoHelper) {
 }
 
 // =========================================================================
+// 12. KEBUN_REMPAH: Raised spice terrace + lush clove bushes + drying pavilion
+// =========================================================================
+function drawKebunRempah(ctx: CanvasRenderingContext2D, iso: IsoHelper) {
+  const { pt, poly, box, hs } = iso;
+  iso.shadow(0.84, 0.76, 2.5);
+
+  // Raised spice soil bed with timber edging
+  poly(
+    [pt(-0.9, -0.9), pt(0.9, -0.9), pt(0.9, 0.9), pt(-0.9, 0.9)],
+    PALETTE.woodDark,
+    OUTLINE,
+    1.0,
+  );
+  poly(
+    [pt(-0.8, -0.8), pt(0.8, -0.8), pt(0.8, 0.8), pt(-0.8, 0.8)],
+    '#6f5032',
+    '#4b341e',
+    0.8,
+  );
+
+  // Back-left spice drying pavilion (open stilts + sloped thatch roof)
+  const zPost = 9.5 * hs;
+  const posts: [number, number][] = [
+    [-0.72, -0.72],
+    [0.08, -0.72],
+    [-0.72, -0.02],
+    [0.08, -0.02],
+  ];
+  for (const [pu, pv] of posts) {
+    box(pu - 0.05, pu + 0.05, pv - 0.05, pv + 0.05, 0, zPost, PALETTE.timberDark, PALETTE.woodDark, null, 0.8);
+  }
+  // Golden spice drying rack tray under roof
+  box(-0.62, 0.0, -0.62, -0.1, 2.8, 4.4, PALETTE.woodMid, PALETTE.woodLight, '#d97706', 0.8);
+  drawTruncatedPyramid(
+    iso,
+    -0.8,
+    0.18,
+    -0.8,
+    0.08,
+    -0.46,
+    -0.14,
+    -0.48,
+    -0.22,
+    zPost - 0.6,
+    zPost + 7.5 * hs,
+    '#7a4218',
+    '#8f4f1d',
+    PALETTE.thatchDark,
+    PALETTE.thatchLight,
+    PALETTE.thatchMid,
+  );
+
+  // Lush clove/nutmeg spice bushes on front & right beds
+  const bushes: [number, number][] = [
+    [0.48, -0.45],
+    [0.5, 0.1],
+    [0.45, 0.54],
+    [-0.08, 0.48],
+    [-0.56, 0.46],
+  ];
+  for (let i = 0; i < bushes.length; i++) {
+    const [bu, bv] = bushes[i];
+    const p = pt(bu, bv, 2);
+    // Clump leaves (flat isometric diamond/hex polygon)
+    poly(
+      [
+        { x: p.x, y: p.y - 8.5 * Math.min(1.25, hs) },
+        { x: p.x + 6.5, y: p.y - 3.2 },
+        { x: p.x + 4.8, y: p.y + 2.4 },
+        { x: p.x - 4.8, y: p.y + 2.4 },
+        { x: p.x - 6.5, y: p.y - 3.2 },
+      ],
+      i % 2 === 0 ? '#15803d' : '#166534',
+      OUTLINE,
+      0.85,
+    );
+    // Bright spice buds (crimson/amber dots)
+    ctx.fillStyle = i % 2 === 0 ? '#f59e0b' : '#ef4444';
+    ctx.beginPath();
+    ctx.arc(p.x - 1.8, p.y - 3.6, 1.4, 0, Math.PI * 2);
+    ctx.arc(p.x + 2.0, p.y - 2.2, 1.3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+// =========================================================================
+// 13. BALAI_PRAJURIT (Ksatrian Adipati): Stone war hall + twin corner turrets + banners
+// =========================================================================
+function drawBalaiPrajurit(ctx: CanvasRenderingContext2D, iso: IsoHelper) {
+  const { pt, poly, box, hs } = iso;
+  iso.shadow(0.86, 0.78, 2.5);
+
+  // Stone courtyard plinth
+  const zPlinth = 3.6;
+  box(-0.86, 0.86, -0.86, 0.86, 0, zPlinth, PALETTE.stoneDark, PALETTE.stoneMid, PALETTE.stoneTop);
+
+  // Central fortified hall body
+  const zHallTop = zPlinth + 13.0 * hs;
+  box(-0.62, 0.62, -0.58, 0.58, zPlinth, zHallTop, PALETTE.stoneDark, PALETTE.stoneLight, null);
+
+  // Dark arched war-hall gate on front-right wall
+  poly(
+    [
+      pt(0.625, -0.22, zPlinth),
+      pt(0.625, 0.22, zPlinth),
+      pt(0.625, 0.22, zPlinth + 8.5 * hs),
+      pt(0.625, 0, zPlinth + 10.5 * hs),
+      pt(0.625, -0.22, zPlinth + 8.5 * hs),
+    ],
+    '#331b12',
+    OUTLINE,
+    0.9,
+  );
+
+  // Stepped terracotta roof over central hall
+  drawTruncatedPyramid(
+    iso,
+    -0.76,
+    0.76,
+    -0.72,
+    0.72,
+    -0.36,
+    0.36,
+    -0.32,
+    0.32,
+    zHallTop - 1.0,
+    zHallTop + 10.5 * hs,
+    '#742616',
+    '#92331f',
+    PALETTE.terraDark,
+    PALETTE.terraLight,
+    PALETTE.terraMid,
+  );
+
+  // Twin front bastion turrets with battlements & crimson war pennants
+  const turrets: [number, number][] = [
+    [-0.64, 0.56],
+    [0.56, -0.64],
+  ];
+  const zTurretTop = zPlinth + 17.5 * hs;
+  for (const [tu, tv] of turrets) {
+    box(
+      tu - 0.18,
+      tu + 0.18,
+      tv - 0.18,
+      tv + 0.18,
+      zPlinth,
+      zTurretTop,
+      PALETTE.stoneDark,
+      PALETTE.stoneLight,
+      PALETTE.stoneTop,
+      0.95,
+    );
+    // Gold cap trim + flag pole
+    const basePole = pt(tu, tv, zTurretTop);
+    const topPole = pt(tu, tv, zTurretTop + 11.0);
+    ctx.save();
+    ctx.strokeStyle = PALETTE.timberDark;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(basePole.x, basePole.y);
+    ctx.lineTo(topPole.x, topPole.y);
+    ctx.stroke();
+    ctx.restore();
+
+    // Crimson & gold war pennant
+    poly(
+      [
+        topPole,
+        { x: topPole.x + 8.5, y: topPole.y + 2.5 },
+        { x: topPole.x, y: topPole.y + 5.5 },
+      ],
+      '#dc2626',
+      OUTLINE,
+      0.8,
+    );
+  }
+}
+
+// =========================================================================
+// 14. CANDI (Candi Mandala): Monumental stepped Nusantara stone & gold temple
+// =========================================================================
+function drawCandi(ctx: CanvasRenderingContext2D, iso: IsoHelper) {
+  const { pt, poly, box, hs } = iso;
+  iso.shadow(0.88, 0.8, 3);
+
+  // Base stepped terrace (Kaki Candi)
+  const z1 = 5.0 * hs;
+  box(-0.88, 0.88, -0.88, 0.88, 0, z1, '#4c4944', '#6b6760', '#8b867d');
+
+  // Front stone staircase projecting on viewer-right side
+  box(0.84, 0.98, -0.22, 0.22, 0, z1 * 0.85, PALETTE.stoneDark, PALETTE.stoneLight, PALETTE.stoneTop, 0.85);
+
+  // Temple body (Tubuh Candi) with Majapahit terracotta relief band
+  const z2 = z1 + 11.5 * hs;
+  box(-0.64, 0.64, -0.64, 0.64, z1, z2, PALETTE.stoneDark, PALETTE.stoneLight, PALETTE.stoneTop);
+  // Terracotta cornice band
+  box(-0.68, 0.68, -0.68, 0.68, z2 - 2.2, z2 + 0.8, PALETTE.terraDark, PALETTE.terraLight, PALETTE.stoneTop, 0.85);
+
+  // Dark carved sanctum doorway niche on front-right face
+  poly(
+    [
+      pt(0.645, -0.18, z1 + 0.5),
+      pt(0.645, 0.18, z1 + 0.5),
+      pt(0.645, 0.18, z1 + 8.0 * hs),
+      pt(0.645, -0.18, z1 + 8.0 * hs),
+    ],
+    '#271c15',
+    OUTLINE,
+    0.85,
+  );
+
+  // Stepped Atap Candi (3 ascending pyramidal tiers)
+  const z3 = z2 + 6.5 * hs;
+  box(-0.5, 0.5, -0.5, 0.5, z2 + 0.8, z3, '#534f49', '#77726a', '#989289', 0.9);
+
+  const z4 = z3 + 6.0 * hs;
+  box(-0.34, 0.34, -0.34, 0.34, z3, z4, PALETTE.terraDark, PALETTE.terraLight, PALETTE.goldMid, 0.9);
+
+  const z5 = z4 + 5.5 * hs;
+  drawPointedPyramid(
+    iso,
+    -0.24,
+    0.24,
+    -0.24,
+    0.24,
+    z4,
+    z5,
+    '#534f49',
+    '#6b6760',
+    PALETTE.stoneDark,
+    PALETTE.stoneLight,
+  );
+
+  // Gleaming golden Ratna / Mustaka finial crown
+  const apex = pt(0, 0, z5);
+  const finH = 9.0 * Math.min(1.35, hs);
+  poly(
+    [
+      { x: apex.x, y: apex.y - finH },
+      { x: apex.x + 4.0, y: apex.y - finH * 0.45 },
+      { x: apex.x, y: apex.y + 1.0 },
+      { x: apex.x - 4.0, y: apex.y - finH * 0.45 },
+    ],
+    PALETTE.goldLight,
+    OUTLINE,
+    0.95,
+  );
+  // Subtle golden aura ring at finial
+  ctx.save();
+  ctx.strokeStyle = 'rgba(253, 224, 71, 0.55)';
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.arc(apex.x, apex.y - finH * 0.5, 5.5, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+}
+
+// =========================================================================
+// CONSTRUCTION SCAFFOLDING OVERLAY (for active builds & upgrades)
+// =========================================================================
+export function drawConstructionScaffold(
+  ctx: CanvasRenderingContext2D,
+  centerX: number,
+  centerY: number,
+  tileW: number,
+  tileH: number,
+  size: 1 | 2,
+  isInitialBuild: boolean,
+): void {
+  const scale = tileW / 50;
+  ctx.save();
+  ctx.translate(centerX, centerY);
+  ctx.scale(scale, scale);
+
+  const iso = createIsoHelper(ctx, 0, 0, 50, (tileH / tileW) * 50, size, 1);
+  const { pt, poly } = iso;
+  const h = size === 2 ? 22 : 15;
+
+  if (isInitialBuild) {
+    // Compacted earth construction site base
+    poly(
+      [pt(-0.88, -0.88), pt(0.88, -0.88), pt(0.88, 0.88), pt(-0.88, 0.88)],
+      'rgba(180, 146, 98, 0.85)',
+      '#78542a',
+      1.1,
+    );
+  }
+
+  // Four corner bamboo/timber scaffolding poles
+  const corners: [number, number][] = [
+    [-0.78, -0.78],
+    [0.78, -0.78],
+    [0.78, 0.78],
+    [-0.78, 0.78],
+  ];
+
+  ctx.strokeStyle = '#92400e';
+  ctx.lineWidth = 2.0;
+  ctx.lineCap = 'round';
+  for (const [cu, cv] of corners) {
+    const b = pt(cu, cv, 0);
+    const t = pt(cu, cv, h);
+    ctx.beginPath();
+    ctx.moveTo(b.x, b.y);
+    ctx.lineTo(t.x, t.y);
+    ctx.stroke();
+  }
+
+  // Horizontal cross-beams & X-bracing on front two faces
+  ctx.strokeStyle = '#d97706';
+  ctx.lineWidth = 1.4;
+  const beamHeights = [h * 0.45, h * 0.88];
+  for (const bz of beamHeights) {
+    const pL = pt(-0.78, 0.78, bz);
+    const pF = pt(0.78, 0.78, bz);
+    const pR = pt(0.78, -0.78, bz);
+    ctx.beginPath();
+    ctx.moveTo(pL.x, pL.y);
+    ctx.lineTo(pF.x, pF.y);
+    ctx.lineTo(pR.x, pR.y);
+    ctx.stroke();
+  }
+
+  // Diagonal bracing on front faces
+  ctx.strokeStyle = 'rgba(217, 119, 6, 0.78)';
+  ctx.lineWidth = 1.1;
+  const fL0 = pt(-0.78, 0.78, 0);
+  const fF1 = pt(0.78, 0.78, h * 0.85);
+  const fF0 = pt(0.78, 0.78, 0);
+  const fR1 = pt(0.78, -0.78, h * 0.85);
+  ctx.beginPath();
+  ctx.moveTo(fL0.x, fL0.y);
+  ctx.lineTo(fF1.x, fF1.y);
+  ctx.moveTo(fF0.x, fF0.y);
+  ctx.lineTo(fR1.x, fR1.y);
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+// =========================================================================
+// FLAT ISOMETRIC RESOURCE DEPOSIT RENDERER
+// =========================================================================
+export function drawResourceDeposit(
+  ctx: CanvasRenderingContext2D,
+  deposit: Pick<NodeResourceDeposit, 'type' | 'quantity'>,
+  centerX: number,
+  centerY: number,
+  tileW: number,
+  tileH: number,
+  options?: { isSelected?: boolean; isHovered?: boolean },
+): void {
+  const scale = tileW / 50;
+  ctx.save();
+  ctx.translate(centerX, centerY);
+  ctx.scale(scale, scale);
+
+  const iso = createIsoHelper(ctx, 0, 0, 50, (tileH / tileW) * 50, 1, 1);
+  const { pt, poly, box } = iso;
+
+  // Highlight ring when selected or hovered
+  if (options?.isSelected || options?.isHovered) {
+    poly(
+      [pt(-0.92, -0.92), pt(0.92, -0.92), pt(0.92, 0.92), pt(-0.92, 0.92)],
+      options.isSelected ? 'rgba(253, 224, 71, 0.28)' : 'rgba(253, 224, 71, 0.16)',
+      options.isSelected ? '#fde047' : 'rgba(253, 224, 71, 0.72)',
+      options.isSelected ? 1.7 : 1.15,
+    );
+  }
+
+  iso.shadow(0.68, 0.58, 1.5);
+
+  switch (deposit.type) {
+    case 'kayu': {
+      // Rich timber grove: stacked cut logs + lush twin teak pines
+      drawIsoLog(ctx, iso, -0.58, 0.45, 0.42, 2.2, 2.5);
+      drawIsoLog(ctx, iso, -0.52, 0.5, 0.16, 2.2, 2.4);
+      drawIsoLog(ctx, iso, -0.46, 0.44, 0.28, 5.2, 2.3);
+      // Tall rich timber tree behind logs
+      const tBase = pt(-0.24, -0.35, 0);
+      box(-0.34, -0.14, -0.45, -0.25, 0, 7.5, PALETTE.timberDark, PALETTE.woodDark, null, 0.75);
+      poly(
+        [
+          { x: tBase.x, y: tBase.y - 22 },
+          { x: tBase.x + 8.5, y: tBase.y - 7.5 },
+          { x: tBase.x, y: tBase.y - 5.2 },
+          { x: tBase.x - 8.5, y: tBase.y - 7.5 },
+        ],
+        '#14532d',
+        OUTLINE,
+        0.85,
+      );
+      poly(
+        [
+          { x: tBase.x, y: tBase.y - 22 },
+          { x: tBase.x + 8.5, y: tBase.y - 7.5 },
+          { x: tBase.x, y: tBase.y - 5.2 },
+        ],
+        '#22c55e',
+        OUTLINE,
+        0.75,
+      );
+      break;
+    }
+
+    case 'pangan': {
+      // Golden fertile harvest plot + 3 golden wheat/rice sheaves
+      poly(
+        [pt(-0.76, -0.76), pt(0.76, -0.76), pt(0.76, 0.76), pt(-0.76, 0.76)],
+        '#8b6e35',
+        '#5c461f',
+        0.85,
+      );
+      poly(
+        [pt(-0.64, -0.64), pt(0.64, -0.64), pt(0.64, 0.64), pt(-0.64, 0.64)],
+        '#65a30d',
+        null,
+      );
+      const sheaves: [number, number][] = [
+        [-0.32, -0.22],
+        [0.3, -0.18],
+        [0.02, 0.3],
+      ];
+      for (const [su, sv] of sheaves) {
+        const b = pt(su, sv, 0);
+        poly(
+          [
+            { x: b.x - 4.2, y: b.y + 0.5 },
+            { x: b.x - 2.6, y: b.y - 5.2 },
+            { x: b.x - 4.4, y: b.y - 10.5 },
+            { x: b.x, y: b.y - 12.2 },
+            { x: b.x + 4.4, y: b.y - 10.5 },
+            { x: b.x + 2.6, y: b.y - 5.2 },
+            { x: b.x + 4.2, y: b.y + 0.5 },
+          ],
+          '#eab308',
+          OUTLINE,
+          0.8,
+        );
+        // Waist tie band
+        poly(
+          [
+            { x: b.x - 2.9, y: b.y - 4.4 },
+            { x: b.x + 2.9, y: b.y - 4.4 },
+            { x: b.x + 2.7, y: b.y - 6.0 },
+            { x: b.x - 2.7, y: b.y - 6.0 },
+          ],
+          '#b45309',
+          null,
+        );
+      }
+      break;
+    }
+
+    case 'batu': {
+      // Faceted isometric limestone / andesite quarry boulders
+      drawTruncatedPyramid(
+        iso,
+        -0.68,
+        0.24,
+        -0.58,
+        0.34,
+        -0.36,
+        0.06,
+        -0.32,
+        0.08,
+        0,
+        13.5,
+        '#475569',
+        '#64748b',
+        '#64748b',
+        '#94a3b8',
+        '#cbd5e1',
+      );
+      drawTruncatedPyramid(
+        iso,
+        0.02,
+        0.72,
+        -0.06,
+        0.64,
+        0.2,
+        0.54,
+        0.12,
+        0.46,
+        0,
+        8.5,
+        '#475569',
+        '#64748b',
+        '#57534e',
+        '#a8a29e',
+        '#d6d3d1',
+      );
+      break;
+    }
+
+    case 'besi': {
+      // Dark volcanic slate rock with glowing warm iron-ore crystal facets
+      drawTruncatedPyramid(
+        iso,
+        -0.65,
+        0.45,
+        -0.6,
+        0.48,
+        -0.28,
+        0.2,
+        -0.24,
+        0.22,
+        0,
+        14.0,
+        '#292524',
+        '#44403c',
+        '#3f3f46',
+        '#52525b',
+        '#71717a',
+      );
+      // Warm iron-copper ore chunks
+      box(-0.44, -0.04, 0.14, 0.56, 0, 7.2, '#9a3412', '#ea580c', '#fdba74', 0.85);
+      box(0.18, 0.54, -0.34, 0.04, 0, 6.2, '#9a3412', '#f97316', '#fed7aa', 0.85);
+      break;
+    }
+
+    case 'garam': {
+      // Flat coastal salt evaporation pan + crisp white crystalline salt mounds
+      poly(
+        [pt(-0.8, -0.8), pt(0.8, -0.8), pt(0.8, 0.8), pt(-0.8, 0.8)],
+        '#d6bc8b',
+        '#8c7244',
+        0.9,
+      );
+      poly(
+        [pt(-0.68, -0.68), pt(0.68, -0.68), pt(0.68, 0.68), pt(-0.68, 0.68)],
+        '#7dd3fc',
+        '#38bdf8',
+        0.7,
+      );
+      drawPointedPyramid(
+        iso,
+        -0.54,
+        0.12,
+        -0.46,
+        0.2,
+        0.5,
+        9.8,
+        '#cbd5e1',
+        '#e2e8f0',
+        '#e0f2fe',
+        '#ffffff',
+      );
+      drawPointedPyramid(
+        iso,
+        0.04,
+        0.58,
+        0.04,
+        0.58,
+        0.5,
+        7.4,
+        '#cbd5e1',
+        '#e2e8f0',
+        '#e0f2fe',
+        '#ffffff',
+      );
+      break;
+    }
+
+    case 'rempah': {
+      // Lush emerald spice bushes dotted with crimson clove & gold nutmeg blossoms
+      const bushes: { u: number; v: number; r: number }[] = [
+        { u: -0.26, v: -0.22, r: 6.2 },
+        { u: 0.28, v: -0.14, r: 5.4 },
+        { u: 0.02, v: 0.3, r: 5.8 },
+      ];
+      for (const b of bushes) {
+        const p = pt(b.u, b.v, 2);
+        ctx.fillStyle = '#065f46';
+        ctx.strokeStyle = OUTLINE;
+        ctx.lineWidth = 0.85;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y - 3.2, b.r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = '#10b981';
+        ctx.beginPath();
+        ctx.arc(p.x + 1.2, p.y - 4.4, b.r * 0.64, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Spice blossoms
+        const dots: [number, number, string][] = [
+          [-2.0, -4.5, '#f43f5e'],
+          [2.2, -3.4, '#facc15'],
+          [0.2, -6.2, '#fb7185'],
+        ];
+        for (const [dx, dy, col] of dots) {
+          ctx.fillStyle = col;
+          ctx.beginPath();
+          ctx.arc(p.x + dx, p.y + dy, 1.45, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      break;
+    }
+  }
+
+  ctx.restore();
+}
+
+// =========================================================================
 // PUBLIC ENTRY POINT
 // =========================================================================
 export function drawVillageBuilding(
@@ -1809,23 +2417,27 @@ export function drawVillageBuilding(
   tileH: number,
   options?: DrawVillageBuildingOptions,
 ): void {
+  const scale = tileW / 50;
+  ctx.save();
+  ctx.translate(centerX, centerY);
+  ctx.scale(scale, scale);
+
   const iso = createIsoHelper(
     ctx,
-    centerX,
-    centerY,
-    tileW,
-    tileH,
+    0,
+    0,
+    50,
+    (tileH / tileW) * 50,
     building.size,
-    building.level,
+    Math.max(1, building.level),
   );
 
-  ctx.save();
   switch (building.type) {
     case 'pendopo':
       drawPendopo(ctx, iso);
       break;
     case 'sawah':
-      drawSawah(ctx, iso, building.level);
+      drawSawah(ctx, iso, Math.max(1, building.level));
       break;
     case 'lumbung':
       drawLumbung(ctx, iso);
@@ -1853,6 +2465,15 @@ export function drawVillageBuilding(
       break;
     case 'jalan':
       drawJalan(iso);
+      break;
+    case 'kebun_rempah':
+      drawKebunRempah(ctx, iso);
+      break;
+    case 'balai_prajurit':
+      drawBalaiPrajurit(ctx, iso);
+      break;
+    case 'candi':
+      drawCandi(ctx, iso);
       break;
   }
   ctx.restore();

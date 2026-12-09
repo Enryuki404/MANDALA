@@ -6,15 +6,22 @@ import {
   createStarterHomeGarrison,
 } from './mapData';
 import {
+  CLASSIC_VILLAGE_TILE_ROWS_14,
+  DEPOSIT_META,
   FLOOD_TIME_MULT,
+  LEGACY_VILLAGE_GRID_SIZE,
   RIVER_CROSSING_ATTACK_MULT,
   RIVER_CROSSING_TIME_MULT,
   SHIP_CAPACITY,
   TERRAIN_DEFS,
+  VILLAGE_GRID_SIZE,
   VILLAGE_TILE_INFO,
   VILLAGE_TILE_ROWS,
   VillageTileType,
+  expandLegacyTileRows,
+  generateNodeDeposits,
   generateVillageTileRows,
+  getDeterministicNodeInteriorPreview,
   getNodeProductionMultipliers,
   getSeason,
   getVillageTileType,
@@ -24,6 +31,7 @@ import {
   pctText,
 } from './terrain';
 import {
+  ActiveConstruction,
   ActiveDisaster,
   ArmyComposition,
   BuildingType,
@@ -40,6 +48,7 @@ import {
   MapNode,
   MarketTradeType,
   MovingForce,
+  NodeResourceDeposit,
   NodeVillageData,
   PlacedVillageBuilding,
   PlayerRoleInFaction,
@@ -52,6 +61,7 @@ import {
   ResourceType,
   UnitType,
   VillageBuildingId,
+  VillageTier,
 } from './types';
 
 export const UNIT_COSTS: Record<UnitType, Partial<ResourcePool>> = {
@@ -70,8 +80,74 @@ export const UNIT_POWER: Record<UnitType, number> = {
   armada: 1.85,
 };
 
-export const VILLAGE_GRID_COLS = 14;
-export const VILLAGE_GRID_ROWS = 14;
+export const VILLAGE_GRID_COLS = VILLAGE_GRID_SIZE;
+export const VILLAGE_GRID_ROWS = VILLAGE_GRID_SIZE;
+
+export const VILLAGE_TIER_ORDER: Record<VillageTier, number> = {
+  desa: 1,
+  kadipaten: 2,
+  kerajaan: 3,
+};
+
+export const VILLAGE_TIER_LABELS: Record<VillageTier, string> = {
+  desa: 'Desa',
+  kadipaten: 'Kadipaten',
+  kerajaan: 'Kerajaan',
+};
+
+export function normalizeVillageTier(tier: FactionTier | VillageTier | string | undefined): VillageTier {
+  if (tier === 'kerajaan') return 'kerajaan';
+  if (tier === 'kadipaten') return 'kadipaten';
+  return 'desa';
+}
+
+export function deriveBalaiLevelFromTier(tier: FactionTier | VillageTier | string | undefined): number {
+  if (tier === 'kerajaan') return 5;
+  if (tier === 'kadipaten') return 3;
+  return 1;
+}
+
+export function deriveTierFromBalaiLevel(balaiLevel: number): VillageTier {
+  if (balaiLevel >= 5) return 'kerajaan';
+  if (balaiLevel >= 3) return 'kadipaten';
+  return 'desa';
+}
+
+export function getVillageBuilderSlotCount(tier: VillageTier): number {
+  if (tier === 'kerajaan') return 4;
+  if (tier === 'kadipaten') return 3;
+  return 2;
+}
+
+export function getVillageBalaiLevel(village: NodeVillageData | undefined | null): number {
+  if (!village) return 1;
+  const balai = village.placedBuildings.find((b) => b.type === 'pendopo');
+  if (balai && balai.level >= 1) return balai.level;
+  return deriveBalaiLevelFromTier(village.tier);
+}
+
+export function getNodeBalaiLevel(state: GameState, nodeId: string): number {
+  const village = state.nodeVillages?.[nodeId];
+  if (village) return getVillageBalaiLevel(village);
+  const node = state.nodes[nodeId];
+  if (!node?.ownerFactionId) return 1;
+  const ownerFaction = state.factions[node.ownerFactionId];
+  return deriveBalaiLevelFromTier(ownerFaction?.tier);
+}
+
+export function formatBuildDuration(gameMinutes: number): string {
+  const totalSec = Math.max(0, Math.ceil(gameMinutes * 60));
+  const hours = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  if (hours > 0) {
+    return mins > 0 ? `${hours}j ${mins}m` : `${hours}j`;
+  }
+  if (mins > 0) {
+    return secs > 0 && mins < 10 ? `${mins}m ${secs}d` : `${mins}m`;
+  }
+  return `${secs}d`;
+}
 
 export const VILLAGE_BUILDING_META: Record<
   VillageBuildingId,
@@ -85,19 +161,26 @@ export const VILLAGE_BUILDING_META: Record<
     harvestPerHourPerLevel: number;
     maxLevel: number;
     size: 1 | 2;
-    maxCount: (pendopoLvl: number) => number;
+    unlockBalaiLevel: number;
+    unlockTier: VillageTier;
+    buildMinutes: number;
+    maxCount: (balaiLvl: number) => number;
   }
 > = {
   pendopo: {
     id: 'pendopo',
-    name: 'Pendopo Agung',
+    name: 'Balai Agung',
     icon: '🏛️',
-    description: 'Pusat pemerintahan desamu. Naikkan ke Lv.2–5 untuk membuka slot bangunan baru!',
+    description:
+      'Kunci utama desamu. Level bangunan lain tidak boleh melebihi Balai Agung. Upgrade Balai untuk membuka bangunan baru, batas level, dan slot tukang.',
     baseCost: { kayu: 90, beras: 80, emas: 70 },
     harvestResource: null,
     harvestPerHourPerLevel: 0,
     maxLevel: 5,
     size: 2,
+    unlockBalaiLevel: 1,
+    unlockTier: 'desa',
+    buildMinutes: 45,
     maxCount: () => 1,
   },
   sawah: {
@@ -110,6 +193,9 @@ export const VILLAGE_BUILDING_META: Record<
     harvestPerHourPerLevel: 26,
     maxLevel: 5,
     size: 2,
+    unlockBalaiLevel: 1,
+    unlockTier: 'desa',
+    buildMinutes: 15,
     maxCount: (p) => Math.min(4, p + 1),
   },
   lumbung: {
@@ -122,6 +208,9 @@ export const VILLAGE_BUILDING_META: Record<
     harvestPerHourPerLevel: 0,
     maxLevel: 5,
     size: 2,
+    unlockBalaiLevel: 1,
+    unlockTier: 'desa',
+    buildMinutes: 15,
     maxCount: (p) => Math.min(3, Math.ceil(p / 2) + 1),
   },
   jati: {
@@ -134,30 +223,24 @@ export const VILLAGE_BUILDING_META: Record<
     harvestPerHourPerLevel: 20,
     maxLevel: 5,
     size: 2,
+    unlockBalaiLevel: 1,
+    unlockTier: 'desa',
+    buildMinutes: 15,
     maxCount: (p) => Math.min(3, Math.ceil(p / 2) + 1),
-  },
-  pandai_besi: {
-    id: 'pandai_besi',
-    name: 'Pandai Besi & Keris',
-    icon: '⚒️',
-    description: 'Menempa Besi & Belerang. Taruh dekat Barak untuk sinergi pasukan!',
-    baseCost: { kayu: 80, emas: 55 },
-    harvestResource: 'besi',
-    harvestPerHourPerLevel: 14,
-    maxLevel: 5,
-    size: 2,
-    maxCount: (p) => (p >= 3 ? 2 : 1),
   },
   pasar: {
     id: 'pasar',
     name: 'Pasar Desa',
     icon: '⚖️',
-    description: 'Menghasilkan Emas & Rempah serta membuka Perdagangan Pasar. Taruh dekat Pendopo/Dermaga (+15%).',
+    description: 'Menghasilkan Emas & Rempah serta membuka Perdagangan Pasar. Taruh dekat Balai/Dermaga (+15%).',
     baseCost: { kayu: 85, beras: 45, emas: 50 },
     harvestResource: 'emas',
     harvestPerHourPerLevel: 18,
     maxLevel: 5,
     size: 2,
+    unlockBalaiLevel: 1,
+    unlockTier: 'desa',
+    buildMinutes: 20,
     maxCount: (p) => (p >= 3 ? 2 : 1),
   },
   pelabuhan: {
@@ -170,6 +253,9 @@ export const VILLAGE_BUILDING_META: Record<
     harvestPerHourPerLevel: 14,
     maxLevel: 5,
     size: 2,
+    unlockBalaiLevel: 1,
+    unlockTier: 'desa',
+    buildMinutes: 20,
     maxCount: (p) => (p >= 4 ? 2 : 1),
   },
   barak: {
@@ -182,30 +268,24 @@ export const VILLAGE_BUILDING_META: Record<
     harvestPerHourPerLevel: 0,
     maxLevel: 5,
     size: 2,
+    unlockBalaiLevel: 1,
+    unlockTier: 'desa',
+    buildMinutes: 20,
     maxCount: (p) => (p >= 3 ? 2 : 1),
-  },
-  benteng: {
-    id: 'benteng',
-    name: 'Menara Jaga',
-    icon: '🛡️',
-    description: 'Menara pantau 1×1 dengan obor yang memberi +16 Skor Pertahanan Base per level.',
-    baseCost: { kayu: 85, besi: 45, emas: 55 },
-    harvestResource: null,
-    harvestPerHourPerLevel: 0,
-    maxLevel: 5,
-    size: 1,
-    maxCount: (p) => Math.min(6, p + 1),
   },
   tembok: {
     id: 'tembok',
     name: 'Tembok Batu Desa',
     icon: '🧱',
-    description: 'Tembok pertahanan 1×1 yang menyambung otomatis. Lindungi Pendopo & Lumbung ala CoC!',
+    description: 'Tembok pertahanan 1×1 yang menyambung otomatis. Lindungi Balai & Lumbung ala CoC!',
     baseCost: { kayu: 18, besi: 6, emas: 8 },
     harvestResource: null,
     harvestPerHourPerLevel: 0,
     maxLevel: 5,
     size: 1,
+    unlockBalaiLevel: 1,
+    unlockTier: 'desa',
+    buildMinutes: 8,
     maxCount: (p) => 8 + p * 8,
   },
   jalan: {
@@ -218,11 +298,359 @@ export const VILLAGE_BUILDING_META: Record<
     harvestPerHourPerLevel: 0,
     maxLevel: 1,
     size: 1,
+    unlockBalaiLevel: 1,
+    unlockTier: 'desa',
+    buildMinutes: 5,
     maxCount: () => 40,
+  },
+  pandai_besi: {
+    id: 'pandai_besi',
+    name: 'Pandai Besi & Keris',
+    icon: '⚒️',
+    description: 'Menempa Besi & Belerang (terbuka di Balai Lv.2). Taruh dekat Barak untuk sinergi pasukan!',
+    baseCost: { kayu: 80, emas: 55 },
+    harvestResource: 'besi',
+    harvestPerHourPerLevel: 14,
+    maxLevel: 5,
+    size: 2,
+    unlockBalaiLevel: 2,
+    unlockTier: 'desa',
+    buildMinutes: 20,
+    maxCount: (p) => (p >= 3 ? 2 : 1),
+  },
+  benteng: {
+    id: 'benteng',
+    name: 'Menara Jaga',
+    icon: '🛡️',
+    description: 'Menara pantau 1×1 dengan obor (terbuka di Balai Lv.2) yang memberi +16 Skor Pertahanan Base per level.',
+    baseCost: { kayu: 85, besi: 45, emas: 55 },
+    harvestResource: null,
+    harvestPerHourPerLevel: 0,
+    maxLevel: 5,
+    size: 1,
+    unlockBalaiLevel: 2,
+    unlockTier: 'desa',
+    buildMinutes: 15,
+    maxCount: (p) => Math.min(6, p + 1),
+  },
+  kebun_rempah: {
+    id: 'kebun_rempah',
+    name: 'Kebun Rempah Nusantara',
+    icon: '🌿',
+    description: 'Perkebunan cengkeh & pala khusus Kadipaten (terbuka di Balai Lv.3). Taruh dekat Pasar untuk +10% sinergi!',
+    baseCost: { kayu: 110, beras: 70, emas: 90 },
+    harvestResource: 'rempah',
+    harvestPerHourPerLevel: 16,
+    maxLevel: 5,
+    size: 2,
+    unlockBalaiLevel: 3,
+    unlockTier: 'kadipaten',
+    buildMinutes: 25,
+    maxCount: (p) => (p >= 5 ? 2 : 1),
+  },
+  balai_prajurit: {
+    id: 'balai_prajurit',
+    name: 'Ksatrian Adipati',
+    icon: '🏯',
+    description: 'Markas pasukan elit Kadipaten (terbuka di Balai Lv.4). Memberi +22 Pertahanan per level & +10% sinergi dekat Barak.',
+    baseCost: { kayu: 130, besi: 85, emas: 110 },
+    harvestResource: null,
+    harvestPerHourPerLevel: 0,
+    maxLevel: 5,
+    size: 2,
+    unlockBalaiLevel: 4,
+    unlockTier: 'kadipaten',
+    buildMinutes: 30,
+    maxCount: () => 1,
+  },
+  candi: {
+    id: 'candi',
+    name: 'Candi Mandala',
+    icon: '🛕',
+    description: 'Monumen megah Kerajaan (terbuka di Balai Lv.5). Menghasilkan Emas melimpah & memberi +30 Pertahanan per level.',
+    baseCost: { kayu: 180, besi: 110, rempah: 60, emas: 160 },
+    harvestResource: 'emas',
+    harvestPerHourPerLevel: 24,
+    maxLevel: 5,
+    size: 2,
+    unlockBalaiLevel: 5,
+    unlockTier: 'kerajaan',
+    buildMinutes: 40,
+    maxCount: () => 1,
   },
 };
 
+export function getBuildingBuildMinutes(type: VillageBuildingId, targetLevel: number): number {
+  const meta = VILLAGE_BUILDING_META[type];
+  if (type === 'pendopo') {
+    const table: Record<number, number> = { 2: 45, 3: 75, 4: 110, 5: 150 };
+    return table[targetLevel] ?? 45;
+  }
+  const lvl = Math.max(1, targetLevel);
+  return Math.round(meta.buildMinutes * (1 + (lvl - 1) * 0.85));
+}
+
+export function getUnlockedBuildingsAtBalaiLevel(balaiLevel: number): VillageBuildingId[] {
+  return (Object.keys(VILLAGE_BUILDING_META) as VillageBuildingId[]).filter(
+    (id) => id !== 'pendopo' && VILLAGE_BUILDING_META[id].unlockBalaiLevel === balaiLevel,
+  );
+}
+
 const WATERFRONT_VILLAGE_BUILDINGS: readonly VillageBuildingId[] = ['pelabuhan'];
+
+export function villageHasWaterfront(tileRows?: readonly string[]): boolean {
+  const size = VILLAGE_BUILDING_META.pelabuhan.size;
+  for (let gy = 0; gy <= VILLAGE_GRID_ROWS - size; gy++) {
+    for (let gx = 0; gx <= VILLAGE_GRID_COLS - size; gx++) {
+      if (getVillagePlacementIssue([], 'pelabuhan', gx, gy, size, undefined, tileRows) === null) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function getRequiredBuildingTypesForTier(
+  tier: VillageTier,
+  tileRows?: readonly string[],
+): VillageBuildingId[] {
+  const maxOrder = VILLAGE_TIER_ORDER[tier];
+  const hasWater = villageHasWaterfront(tileRows);
+  return (Object.keys(VILLAGE_BUILDING_META) as VillageBuildingId[]).filter((id) => {
+    const meta = VILLAGE_BUILDING_META[id];
+    if (VILLAGE_TIER_ORDER[meta.unlockTier] > maxOrder) return false;
+    if (id === 'pelabuhan' && !hasWater) return false;
+    return true;
+  });
+}
+
+export interface VillageTierUpRequirementItem {
+  type: VillageBuildingId;
+  name: string;
+  unlockBalaiLevel: number;
+  status: 'built' | 'building' | 'missing';
+}
+
+export interface VillageTierUpStatus {
+  currentTier: VillageTier;
+  nextTier: VillageTier | null;
+  requiredBalaiLevel: number;
+  currentBalaiLevel: number;
+  balaiReady: boolean;
+  requirements: VillageTierUpRequirementItem[];
+  missingTypes: VillageBuildingId[];
+  buildingTypes: VillageBuildingId[];
+  builtCount: number;
+  totalCount: number;
+  interiorFilled: boolean;
+  unmetReasons: string[];
+}
+
+export function getVillageTierUpStatus(village: NodeVillageData): VillageTierUpStatus {
+  const currentTier = normalizeVillageTier(village.tier);
+  const nextTier: VillageTier | null =
+    currentTier === 'desa' ? 'kadipaten' : currentTier === 'kadipaten' ? 'kerajaan' : null;
+  const requiredBalaiLevel = currentTier === 'desa' ? 2 : currentTier === 'kadipaten' ? 4 : 5;
+  const currentBalaiLevel = getVillageBalaiLevel(village);
+  const balaiReady = currentBalaiLevel >= requiredBalaiLevel;
+
+  const requiredTypes = getRequiredBuildingTypesForTier(currentTier, village.tileRows);
+  const requirements: VillageTierUpRequirementItem[] = requiredTypes.map((type) => {
+    const meta = VILLAGE_BUILDING_META[type];
+    const hasCompleted = village.placedBuildings.some((b) => b.type === type && b.level >= 1);
+    const isUnderConstruction =
+      !hasCompleted &&
+      village.activeConstructions.some((c) => c.buildingType === type && c.kind === 'build');
+    return {
+      type,
+      name: meta.name,
+      unlockBalaiLevel: meta.unlockBalaiLevel,
+      status: hasCompleted ? 'built' : isUnderConstruction ? 'building' : 'missing',
+    };
+  });
+
+  const missingTypes = requirements.filter((r) => r.status === 'missing').map((r) => r.type);
+  const buildingTypes = requirements.filter((r) => r.status === 'building').map((r) => r.type);
+  const builtCount = requirements.filter((r) => r.status === 'built').length;
+  const totalCount = requirements.length;
+  const interiorFilled = builtCount === totalCount;
+
+  const unmetReasons: string[] = [];
+  if (nextTier) {
+    if (!balaiReady) {
+      unmetReasons.push(
+        `Balai Agung harus mencapai Lv.${requiredBalaiLevel} terlebih dahulu (saat ini Lv.${currentBalaiLevel}).`,
+      );
+    }
+    if (missingTypes.length > 0) {
+      const names = missingTypes.map((t) => VILLAGE_BUILDING_META[t].name).join(', ');
+      unmetReasons.push(`Bangunan tier ${VILLAGE_TIER_LABELS[currentTier]} yang belum dibangun: ${names}.`);
+    }
+    if (buildingTypes.length > 0) {
+      const names = buildingTypes.map((t) => VILLAGE_BUILDING_META[t].name).join(', ');
+      unmetReasons.push(`Menunggu pembangunan selesai: ${names}.`);
+    }
+  }
+
+  return {
+    currentTier,
+    nextTier,
+    requiredBalaiLevel,
+    currentBalaiLevel,
+    balaiReady,
+    requirements,
+    missingTypes,
+    buildingTypes,
+    builtCount,
+    totalCount,
+    interiorFilled,
+    unmetReasons,
+  };
+}
+
+export function getUpgradeBuildingCost(
+  state: GameState,
+  bState: Pick<PlacedVillageBuilding, 'type' | 'level'>,
+): Partial<ResourcePool> {
+  const meta = VILLAGE_BUILDING_META[bState.type];
+  const levelMult = 1 + bState.level * 0.5;
+  const def = FACTIONS_BY_ID[state.playerFactionId];
+  const cost: Partial<ResourcePool> = {};
+  for (const [k, v] of Object.entries(meta.baseCost)) {
+    if (!v) continue;
+    let val = Math.round(v * levelMult);
+    if (bState.type === 'pelabuhan' && k === 'kayu') {
+      val = Math.round(val * def.modifiers.shipCostMult);
+    }
+    cost[k as keyof ResourcePool] = val;
+  }
+  return cost;
+}
+
+export interface BuildingUpgradeCheck {
+  canUpgrade: boolean;
+  reason?: string;
+  blockedBy?:
+    | 'max_level'
+    | 'constructing'
+    | 'balai_cap'
+    | 'tier_interior'
+    | 'builder_full'
+    | 'resources';
+  missingInterior?: VillageTierUpRequirementItem[];
+  cost: Partial<ResourcePool>;
+  durationMinutes: number;
+  isTierUp: boolean;
+  nextTier: VillageTier | null;
+}
+
+export function getBuildingUpgradeCheck(
+  state: GameState,
+  village: NodeVillageData,
+  bState: PlacedVillageBuilding,
+): BuildingUpgradeCheck {
+  const meta = VILLAGE_BUILDING_META[bState.type];
+  const nextLevel = bState.level + 1;
+  const cost = getUpgradeBuildingCost(state, bState);
+  const durationMinutes = getBuildingBuildMinutes(bState.type, nextLevel);
+  const currentTier = normalizeVillageTier(village.tier);
+  const nextTierForBalai =
+    bState.type === 'pendopo' ? deriveTierFromBalaiLevel(nextLevel) : currentTier;
+  const isTierUp =
+    bState.type === 'pendopo' && VILLAGE_TIER_ORDER[nextTierForBalai] > VILLAGE_TIER_ORDER[currentTier];
+  const nextTier = isTierUp ? nextTierForBalai : null;
+
+  const activeEntry = village.activeConstructions.find((c) => c.buildingUid === bState.uid);
+  if (activeEntry || bState.level <= 0) {
+    return {
+      canUpgrade: false,
+      blockedBy: 'constructing',
+      reason: 'Bangunan sedang dikerjakan tukang.',
+      cost,
+      durationMinutes,
+      isTierUp,
+      nextTier,
+    };
+  }
+
+  if (bState.level >= meta.maxLevel) {
+    return {
+      canUpgrade: false,
+      blockedBy: 'max_level',
+      reason: `${meta.name} sudah mencapai level maksimal (Lv.${meta.maxLevel}).`,
+      cost,
+      durationMinutes,
+      isTierUp: false,
+      nextTier: null,
+    };
+  }
+
+  const balaiLevel = getVillageBalaiLevel(village);
+  if (bState.type !== 'pendopo' && nextLevel > balaiLevel) {
+    return {
+      canUpgrade: false,
+      blockedBy: 'balai_cap',
+      reason: `Level ${meta.name} tidak boleh melebihi Balai Agung (Lv.${balaiLevel}). Upgrade Balai Agung ke Lv.${nextLevel} terlebih dahulu.`,
+      cost,
+      durationMinutes,
+      isTierUp: false,
+      nextTier: null,
+    };
+  }
+
+  if (isTierUp) {
+    const tierStatus = getVillageTierUpStatus(village);
+    if (!tierStatus.interiorFilled) {
+      const unmetItems = tierStatus.requirements.filter((r) => r.status !== 'built');
+      const unmetNames = unmetItems.map((r) => r.name).join(', ');
+      return {
+        canUpgrade: false,
+        blockedBy: 'tier_interior',
+        reason: `Syarat naik ke ${VILLAGE_TIER_LABELS[nextTierForBalai]} belum terpenuhi! Selesaikan pembangunan semua jenis bangunan ${VILLAGE_TIER_LABELS[currentTier]} dulu: ${unmetNames}.`,
+        missingInterior: unmetItems,
+        cost,
+        durationMinutes,
+        isTierUp,
+        nextTier,
+      };
+    }
+  }
+
+  const maxSlots = getVillageBuilderSlotCount(currentTier);
+  const usedSlots = village.activeConstructions.length;
+  if (usedSlots >= maxSlots) {
+    return {
+      canUpgrade: false,
+      blockedBy: 'builder_full',
+      reason: `Semua slot tukang sedang sibuk (${usedSlots}/${maxSlots}). Tunggu pembangunan selesai atau naikkan tier desa.`,
+      cost,
+      durationMinutes,
+      isTierUp,
+      nextTier,
+    };
+  }
+
+  const faction = state.factions[state.playerFactionId];
+  if (!canAfford(faction.resources, cost)) {
+    return {
+      canUpgrade: false,
+      blockedBy: 'resources',
+      reason: 'Sumber daya belum mencukupi untuk upgrade bangunan ini.',
+      cost,
+      durationMinutes,
+      isTierUp,
+      nextTier,
+    };
+  }
+
+  return {
+    canUpgrade: true,
+    cost,
+    durationMinutes,
+    isTierUp,
+    nextTier,
+  };
+}
 
 export function getVillagePlacementIssue(
   placed: PlacedVillageBuilding[],
@@ -256,10 +684,20 @@ export function getVillagePlacementIssue(
         return 'Tidak dapat membangun di atas sungai / air.';
       }
       if (tile === 'T' && type !== 'sawah') {
-        return 'Terasering Subak hanya boleh untuk Sawah (+25% Beras).';
+        return 'Sawah Terasering hanya boleh untuk Sawah (+25% Beras).';
       }
-      if (tile === 'H' && !requiresWaterfront && !['jati', 'benteng', 'tembok', 'jalan'].includes(type)) {
-        return 'Tepi Hutan hanya untuk Penggergajian, Menara, Tembok, atau Jalan.';
+      if (
+        tile === 'H' &&
+        !requiresWaterfront &&
+        !['jati', 'kebun_rempah', 'benteng', 'tembok', 'jalan'].includes(type)
+      ) {
+        return 'Hutan Rimba hanya untuk Penggergajian, Kebun Rempah, Menara, Tembok, atau Jalan.';
+      }
+      if (
+        tile === 'B' &&
+        !['pandai_besi', 'benteng', 'balai_prajurit', 'candi', 'tembok', 'jalan'].includes(type)
+      ) {
+        return 'Bukit & Dataran Tinggi hanya untuk Pandai Besi (+25% Besi), Menara, Ksatrian, Candi, Tembok, atau Jalan.';
       }
       if (tile === 'S' && !requiresWaterfront && !['pasar', 'benteng', 'tembok', 'jalan'].includes(type)) {
         return 'Pasir Pesisir hanya untuk Dermaga, Pasar, Menara, Tembok, atau Jalan.';
@@ -267,7 +705,7 @@ export function getVillagePlacementIssue(
       if (requiresWaterfront) {
         if (tile === 'S') {
           satisfiesWaterfront = true;
-        } else if ((tile === 'P' || tile === 'H') && isVillageTileAdjacentToWater(cx, cy, tileRows)) {
+        } else if ((tile === 'P' || tile === 'L' || tile === 'H') && isVillageTileAdjacentToWater(cx, cy, tileRows)) {
           satisfiesWaterfront = true;
         }
       }
@@ -318,7 +756,9 @@ export function getVillageBuildingTerrainInfo(
   tileRows?: readonly string[],
 ): VillageBuildingTerrainInfo {
   let hasT = false;
+  let hasL = false;
   let hasH = false;
+  let hasB = false;
   let hasS = false;
   let touchesWater = false;
 
@@ -328,7 +768,9 @@ export function getVillageBuildingTerrainInfo(
       const cy = bState.gy + dy;
       const t = getVillageTileType(cx, cy, tileRows);
       if (t === 'T') hasT = true;
+      if (t === 'L') hasL = true;
       if (t === 'H') hasH = true;
+      if (t === 'B') hasB = true;
       if (t === 'S') hasS = true;
       if (isVillageTileAdjacentToWater(cx, cy, tileRows)) touchesWater = true;
     }
@@ -376,19 +818,50 @@ export function getVillageBuildingTerrainInfo(
       icon: info.icon,
       color: info.color,
       bonusMult: hasBonus ? 1.25 : 1,
-      bonusLabel: hasBonus ? 'Terasering Subak (+25%)' : null,
+      bonusLabel: hasBonus ? 'Sawah Terasering (+25%)' : null,
+    };
+  }
+  if (hasB) {
+    const info = VILLAGE_TILE_INFO.B;
+    const hasBonus = bState.type === 'pandai_besi';
+    return {
+      tileType: 'B',
+      name: info.name,
+      icon: info.icon,
+      color: info.color,
+      bonusMult: hasBonus ? 1.25 : 1,
+      bonusLabel: hasBonus ? 'Bukit Berbatu (+25%)' : null,
     };
   }
   if (hasH) {
     const info = VILLAGE_TILE_INFO.H;
-    const hasBonus = bState.type === 'jati';
+    const hasBonus = bState.type === 'jati' || bState.type === 'kebun_rempah';
     return {
       tileType: 'H',
       name: info.name,
       icon: info.icon,
       color: info.color,
       bonusMult: hasBonus ? 1.25 : 1,
-      bonusLabel: hasBonus ? 'Tepi Hutan (+25%)' : null,
+      bonusLabel: hasBonus ? 'Hutan Rimba (+25%)' : null,
+    };
+  }
+  if (hasL) {
+    const info = VILLAGE_TILE_INFO.L;
+    const bonusMult =
+      bState.type === 'kebun_rempah' ? 1.2 : bState.type === 'sawah' ? 1.15 : 1;
+    const bonusLabel =
+      bState.type === 'kebun_rempah'
+        ? 'Ladang Subur (+20%)'
+        : bState.type === 'sawah'
+          ? 'Ladang Subur (+15%)'
+          : null;
+    return {
+      tileType: 'L',
+      name: info.name,
+      icon: info.icon,
+      color: info.color,
+      bonusMult,
+      bonusLabel,
     };
   }
   if (hasS) {
@@ -413,6 +886,33 @@ export function getVillageBuildingTerrainInfo(
   };
 }
 
+export function getNodeDeposits(state: GameState, nodeId: string): NodeResourceDeposit[] {
+  const nv = state.nodeVillages?.[nodeId];
+  if (nv && Array.isArray(nv.deposits) && nv.deposits.length > 0) {
+    return nv.deposits;
+  }
+  const node = state.nodes[nodeId];
+  if (!node) return [];
+  return getDeterministicNodeInteriorPreview(node).deposits;
+}
+
+export function findMatchingDepositNearBuilding(
+  bState: Pick<PlacedVillageBuilding, 'type' | 'gx' | 'gy' | 'size'>,
+  deposits?: readonly NodeResourceDeposit[],
+): NodeResourceDeposit | null {
+  if (!deposits || deposits.length === 0) return null;
+  const bCx = bState.gx + bState.size / 2;
+  const bCy = bState.gy + bState.size / 2;
+  for (const dep of deposits) {
+    if (dep.quantity <= 0) continue;
+    const meta = DEPOSIT_META[dep.type];
+    if (!meta || !meta.bonusBuildings.includes(bState.type)) continue;
+    const dist = Math.hypot(dep.gx + 0.5 - bCx, dep.gy + 0.5 - bCy);
+    if (dist <= 2.65) return dep;
+  }
+  return null;
+}
+
 export interface VillageHarvestBreakdown {
   basePerHour: number;
   homeTerrainMult: number;
@@ -424,6 +924,8 @@ export interface VillageHarvestBreakdown {
   localTileColor: string;
   tileBonusMult: number;
   tileBonusLabel: string | null;
+  depositBonusMult: number;
+  depositBonusLabel: string | null;
   synergyMult: number;
   perHour: number;
 }
@@ -450,11 +952,18 @@ export function getVillageHarvestBreakdown(
   const tileBonusMult = localTerrain.bonusMult;
   const tileBonusLabel = localTerrain.bonusLabel;
 
+  const nearDeposit = findMatchingDepositNearBuilding(bState, targetVillage?.deposits);
+  const depositBonusMult = nearDeposit ? 1.15 : 1;
+  const depositBonusLabel = nearDeposit
+    ? `${DEPOSIT_META[nearDeposit.type].shortName} (+15%)`
+    : null;
+
   const adjacencyBonusPct = targetVillage
     ? computeVillageLayoutStats(targetVillage.placedBuildings).adjacencyBonusPct
     : state.playerVillage.adjacencyBonusPct;
   const synergyMult = 1 + adjacencyBonusPct / 100;
-  const perHour = Math.round(basePerHour * homeTerrainMult * tileBonusMult * synergyMult * 10) / 10;
+  const perHour =
+    Math.round(basePerHour * homeTerrainMult * tileBonusMult * depositBonusMult * synergyMult * 10) / 10;
 
   return {
     basePerHour,
@@ -467,6 +976,8 @@ export function getVillageHarvestBreakdown(
     localTileColor: localTerrain.color,
     tileBonusMult,
     tileBonusLabel,
+    depositBonusMult,
+    depositBonusLabel,
     synergyMult,
     perHour,
   };
@@ -487,15 +998,19 @@ export function computeVillageLayoutStats(placed: PlacedVillageBuilding[]): {
   let defense = 0;
   let adjBonus = 0;
 
-  const pendopo = placed.find((b) => b.type === 'pendopo');
-  const lumbungs = placed.filter((b) => b.type === 'lumbung');
-  const markets = placed.filter((b) => b.type === 'pasar');
-  const ports = placed.filter((b) => b.type === 'pelabuhan');
-  const sawahs = placed.filter((b) => b.type === 'sawah');
-  const baraks = placed.filter((b) => b.type === 'barak');
-  const smiths = placed.filter((b) => b.type === 'pandai_besi');
+  const built = placed.filter((b) => b.level >= 1);
+  const pendopo = built.find((b) => b.type === 'pendopo');
+  const lumbungs = built.filter((b) => b.type === 'lumbung');
+  const markets = built.filter((b) => b.type === 'pasar');
+  const ports = built.filter((b) => b.type === 'pelabuhan');
+  const sawahs = built.filter((b) => b.type === 'sawah');
+  const baraks = built.filter((b) => b.type === 'barak');
+  const smiths = built.filter((b) => b.type === 'pandai_besi');
+  const spiceGardens = built.filter((b) => b.type === 'kebun_rempah');
+  const ksatrians = built.filter((b) => b.type === 'balai_prajurit');
+  const candis = built.filter((b) => b.type === 'candi');
 
-  for (const b of placed) {
+  for (const b of built) {
     if (b.type === 'tembok') {
       const protectsCore =
         (pendopo && centerDist(b, pendopo) <= 3.6) ||
@@ -503,6 +1018,10 @@ export function computeVillageLayoutStats(placed: PlacedVillageBuilding[]): {
       defense += Math.round(5 * b.level * (protectsCore ? 1.3 : 1));
     } else if (b.type === 'benteng') {
       defense += 16 * b.level;
+    } else if (b.type === 'balai_prajurit') {
+      defense += 22 * b.level;
+    } else if (b.type === 'candi') {
+      defense += 30 * b.level;
     }
   }
 
@@ -516,6 +1035,13 @@ export function computeVillageLayoutStats(placed: PlacedVillageBuilding[]): {
   }
   for (const br of baraks) {
     if (smiths.some((sm) => centerDist(br, sm) <= 4.2)) adjBonus += 10;
+    if (ksatrians.some((ks) => centerDist(br, ks) <= 4.2)) adjBonus += 10;
+  }
+  for (const sp of spiceGardens) {
+    if (markets.some((m) => centerDist(sp, m) <= 4.2)) adjBonus += 10;
+  }
+  for (const c of candis) {
+    if (pendopo && centerDist(c, pendopo) <= 4.8) adjBonus += 10;
   }
 
   return {
@@ -575,6 +1101,377 @@ function hasValidTileRows(rows: unknown): rows is string[] {
   );
 }
 
+function isLegacyTileRows(rows: unknown): rows is string[] {
+  return (
+    Array.isArray(rows) &&
+    rows.length >= 8 &&
+    rows.length < VILLAGE_GRID_ROWS &&
+    rows.every((r) => typeof r === 'string' && r.length === rows.length)
+  );
+}
+
+function collectOccupiedTiles(placed: readonly PlacedVillageBuilding[]): Set<string> {
+  const occupied = new Set<string>();
+  for (const b of placed) {
+    for (let dx = 0; dx < b.size; dx++) {
+      for (let dy = 0; dy < b.size; dy++) {
+        occupied.add(`${b.gx + dx},${b.gy + dy}`);
+      }
+    }
+  }
+  return occupied;
+}
+
+function findBestPlacementForStarter(
+  placed: PlacedVillageBuilding[],
+  type: VillageBuildingId,
+  tileRows: readonly string[],
+  anchorGx: number,
+  anchorGy: number,
+  preferredTiles: readonly VillageTileType[] = [],
+  minDist = 0,
+): { gx: number; gy: number } | null {
+  const size = VILLAGE_BUILDING_META[type].size;
+  const candidates: { gx: number; gy: number; prefHits: number; dist: number }[] = [];
+
+  for (let gy = 0; gy <= VILLAGE_GRID_ROWS - size; gy++) {
+    for (let gx = 0; gx <= VILLAGE_GRID_COLS - size; gx++) {
+      if (getVillagePlacementIssue(placed, type, gx, gy, size, undefined, tileRows) !== null) {
+        continue;
+      }
+      const dist = Math.hypot(gx + size / 2 - anchorGx, gy + size / 2 - anchorGy);
+      if (dist < minDist) continue;
+      let prefHits = 0;
+      if (preferredTiles.length > 0) {
+        for (let dx = 0; dx < size; dx++) {
+          for (let dy = 0; dy < size; dy++) {
+            if (preferredTiles.includes(getVillageTileType(gx + dx, gy + dy, tileRows))) {
+              prefHits++;
+            }
+          }
+        }
+      }
+      candidates.push({ gx, gy, prefHits, dist });
+    }
+  }
+
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => b.prefHits - a.prefHits || a.dist - b.dist || a.gy - b.gy || a.gx - b.gx);
+  return { gx: candidates[0].gx, gy: candidates[0].gy };
+}
+
+function buildStarterPlacedBuildings(tileRows: readonly string[]): PlacedVillageBuilding[] {
+  const placed: PlacedVillageBuilding[] = [];
+  const pendopoPos = findValidPendopoPosition(tileRows);
+  const pCx = pendopoPos.gx + 1;
+  const pCy = pendopoPos.gy + 1;
+
+  placed.push({
+    uid: 'vb_pendopo',
+    type: 'pendopo',
+    gx: pendopoPos.gx,
+    gy: pendopoPos.gy,
+    size: 2,
+    level: 1,
+    pendingHarvest: 0,
+  });
+
+  const sawahPos = findBestPlacementForStarter(placed, 'sawah', tileRows, pCx - 3, pCy + 2, ['T', 'L']);
+  if (sawahPos) {
+    placed.push({
+      uid: 'vb_sawah_1',
+      type: 'sawah',
+      gx: sawahPos.gx,
+      gy: sawahPos.gy,
+      size: 2,
+      level: 1,
+      pendingHarvest: 24,
+    });
+  }
+
+  const lumbungAnchorX = sawahPos ? (sawahPos.gx + 1 + pCx) / 2 : pCx + 2.5;
+  const lumbungAnchorY = sawahPos ? (sawahPos.gy + 1 + pCy) / 2 : pCy - 1;
+  const lumbungPos = findBestPlacementForStarter(placed, 'lumbung', tileRows, lumbungAnchorX, lumbungAnchorY, ['P']);
+  if (lumbungPos) {
+    placed.push({
+      uid: 'vb_lumbung_1',
+      type: 'lumbung',
+      gx: lumbungPos.gx,
+      gy: lumbungPos.gy,
+      size: 2,
+      level: 1,
+      pendingHarvest: 0,
+    });
+  }
+
+  const jatiPos = findBestPlacementForStarter(placed, 'jati', tileRows, pCx - 3, pCy - 3, ['H']);
+  if (jatiPos) {
+    placed.push({
+      uid: 'vb_jati_1',
+      type: 'jati',
+      gx: jatiPos.gx,
+      gy: jatiPos.gy,
+      size: 2,
+      level: 1,
+      pendingHarvest: 16,
+    });
+  }
+
+  const barakPos = findBestPlacementForStarter(placed, 'barak', tileRows, pCx + 2.5, pCy + 2, ['P']);
+  if (barakPos) {
+    placed.push({
+      uid: 'vb_barak_1',
+      type: 'barak',
+      gx: barakPos.gx,
+      gy: barakPos.gy,
+      size: 2,
+      level: 1,
+      pendingHarvest: 0,
+    });
+  }
+
+  const portPos = findBestPlacementForStarter(placed, 'pelabuhan', tileRows, pCx + 4, pCy + 2, ['S']);
+  if (portPos) {
+    placed.push({
+      uid: 'vb_pelabuhan_1',
+      type: 'pelabuhan',
+      gx: portPos.gx,
+      gy: portPos.gy,
+      size: 2,
+      level: 1,
+      pendingHarvest: 12,
+    });
+  }
+
+  // Starter defensive wall line north of Balai Agung
+  const wallCoords: [number, number][] = [
+    [pendopoPos.gx - 1, pendopoPos.gy - 1],
+    [pendopoPos.gx, pendopoPos.gy - 1],
+    [pendopoPos.gx + 1, pendopoPos.gy - 1],
+    [pendopoPos.gx + 2, pendopoPos.gy - 1],
+  ];
+  let wallIdx = 1;
+  for (const [wx, wy] of wallCoords) {
+    if (getVillagePlacementIssue(placed, 'tembok', wx, wy, 1, undefined, tileRows) === null) {
+      placed.push({
+        uid: `vb_wall_${wallIdx++}`,
+        type: 'tembok',
+        gx: wx,
+        gy: wy,
+        size: 1,
+        level: 1,
+        pendingHarvest: 0,
+      });
+    }
+  }
+
+  // Starter stone road tiles south of Balai Agung
+  const roadCoords: [number, number][] = [
+    [pendopoPos.gx, pendopoPos.gy + 2],
+    [pendopoPos.gx + 1, pendopoPos.gy + 2],
+    [pendopoPos.gx + 1, pendopoPos.gy + 3],
+  ];
+  let roadIdx = 1;
+  for (const [rx, ry] of roadCoords) {
+    if (getVillagePlacementIssue(placed, 'jalan', rx, ry, 1, undefined, tileRows) === null) {
+      placed.push({
+        uid: `vb_road_${roadIdx++}`,
+        type: 'jalan',
+        gx: rx,
+        gy: ry,
+        size: 1,
+        level: 1,
+        pendingHarvest: 0,
+      });
+    }
+  }
+
+  return placed;
+}
+
+function hasValidDeposits(raw: unknown): raw is NodeResourceDeposit[] {
+  return (
+    Array.isArray(raw) &&
+    raw.length > 0 &&
+    raw.every(
+      (d) =>
+        d &&
+        typeof d === 'object' &&
+        typeof (d as NodeResourceDeposit).id === 'string' &&
+        typeof (d as NodeResourceDeposit).type === 'string' &&
+        (d as NodeResourceDeposit).type in DEPOSIT_META &&
+        typeof (d as NodeResourceDeposit).gx === 'number' &&
+        typeof (d as NodeResourceDeposit).gy === 'number' &&
+        (d as NodeResourceDeposit).gx >= 0 &&
+        (d as NodeResourceDeposit).gy >= 0 &&
+        (d as NodeResourceDeposit).gx < VILLAGE_GRID_COLS &&
+        (d as NodeResourceDeposit).gy < VILLAGE_GRID_ROWS &&
+        typeof (d as NodeResourceDeposit).quantity === 'number',
+    )
+  );
+}
+
+function isValidVillageTier(v: unknown): v is VillageTier {
+  return v === 'desa' || v === 'kadipaten' || v === 'kerajaan';
+}
+
+function sanitizeActiveConstructions(
+  rawList: unknown,
+  placed: PlacedVillageBuilding[],
+): { list: ActiveConstruction[]; changed: boolean } {
+  if (!Array.isArray(rawList)) {
+    return { list: [], changed: true };
+  }
+  const uids = new Set(placed.map((b) => b.uid));
+  const clean: ActiveConstruction[] = [];
+  let changed = false;
+  for (const item of rawList) {
+    if (
+      !item ||
+      typeof item !== 'object' ||
+      typeof (item as ActiveConstruction).id !== 'string' ||
+      typeof (item as ActiveConstruction).buildingUid !== 'string' ||
+      !uids.has((item as ActiveConstruction).buildingUid) ||
+      !((item as ActiveConstruction).buildingType in VILLAGE_BUILDING_META) ||
+      typeof (item as ActiveConstruction).remainingGameMinutes !== 'number' ||
+      !Number.isFinite((item as ActiveConstruction).remainingGameMinutes) ||
+      typeof (item as ActiveConstruction).totalGameMinutes !== 'number' ||
+      !Number.isFinite((item as ActiveConstruction).totalGameMinutes)
+    ) {
+      changed = true;
+      continue;
+    }
+    const c = item as ActiveConstruction;
+    clean.push({
+      id: c.id,
+      kind: c.kind === 'upgrade' ? 'upgrade' : 'build',
+      buildingUid: c.buildingUid,
+      buildingType: c.buildingType,
+      targetLevel: Math.max(1, Math.min(5, Math.round(c.targetLevel || 1))),
+      remainingGameMinutes: Math.max(0, c.remainingGameMinutes),
+      totalGameMinutes: Math.max(1, c.totalGameMinutes),
+    });
+  }
+  return { list: clean, changed };
+}
+
+function normalizeVillageEntry(
+  entry: Partial<NodeVillageData> & { nodeId: string; name: string; placedBuildings: PlacedVillageBuilding[] },
+  fallbackTier: VillageTier,
+  node?: MapNode,
+): { village: NodeVillageData; changed: boolean } {
+  let changed = false;
+  let tileRows: string[];
+  let coordOffset = 0;
+
+  if (hasValidTileRows(entry.tileRows)) {
+    tileRows = entry.tileRows;
+  } else if (isLegacyTileRows(entry.tileRows)) {
+    const expanded = expandLegacyTileRows(entry.tileRows, node);
+    tileRows = expanded.tileRows;
+    coordOffset = expanded.offset;
+    changed = true;
+  } else {
+    // Pre-terrain save lacking tileRows: embed classic 14x14 inside 18x18 & shift legacy buildings
+    const expanded = expandLegacyTileRows(CLASSIC_VILLAGE_TILE_ROWS_14, node);
+    tileRows = expanded.tileRows;
+    const allFitLegacy = entry.placedBuildings.every(
+      (b) =>
+        b.gx >= 0 &&
+        b.gy >= 0 &&
+        b.gx + b.size <= LEGACY_VILLAGE_GRID_SIZE &&
+        b.gy + b.size <= LEGACY_VILLAGE_GRID_SIZE,
+    );
+    coordOffset = allFitLegacy ? expanded.offset : 0;
+    changed = true;
+  }
+
+  let placed = entry.placedBuildings.map((b) => ({
+    ...b,
+    gx: Math.max(0, Math.min(VILLAGE_GRID_COLS - b.size, b.gx + coordOffset)),
+    gy: Math.max(0, Math.min(VILLAGE_GRID_ROWS - b.size, b.gy + coordOffset)),
+  }));
+  const existingPendopo = placed.find((b) => b.type === 'pendopo');
+
+  // Derive tier cleanly for old saves lacking entry.tier
+  let tier: VillageTier;
+  if (isValidVillageTier(entry.tier)) {
+    tier = entry.tier;
+  } else {
+    changed = true;
+    const fromPendopo = existingPendopo ? deriveTierFromBalaiLevel(existingPendopo.level) : 'desa';
+    tier =
+      VILLAGE_TIER_ORDER[fallbackTier] >= VILLAGE_TIER_ORDER[fromPendopo]
+        ? fallbackTier
+        : fromPendopo;
+  }
+
+  // Ensure Balai (pendopo) exists and its level is at least the level derived from village tier
+  const minBalaiForTier = deriveBalaiLevelFromTier(tier);
+  if (!existingPendopo) {
+    changed = true;
+    const pos = findValidPendopoPosition(tileRows);
+    placed = [
+      {
+        uid: `vb_pendopo_${entry.nodeId}`,
+        type: 'pendopo',
+        gx: pos.gx,
+        gy: pos.gy,
+        size: VILLAGE_BUILDING_META.pendopo.size,
+        level: minBalaiForTier,
+        pendingHarvest: 0,
+      },
+      ...placed,
+    ];
+  } else if (existingPendopo.level < minBalaiForTier) {
+    changed = true;
+    placed = placed.map((b) =>
+      b.uid === existingPendopo.uid ? { ...b, level: minBalaiForTier } : b,
+    );
+  } else {
+    const derivedFromBalai = deriveTierFromBalaiLevel(existingPendopo.level);
+    if (VILLAGE_TIER_ORDER[derivedFromBalai] > VILLAGE_TIER_ORDER[tier]) {
+      changed = true;
+      tier = derivedFromBalai;
+    }
+  }
+
+  // Old saves without activeConstructions default to empty (all builder slots free)
+  const { list: activeConstructions, changed: consChanged } = sanitizeActiveConstructions(
+    entry.activeConstructions,
+    placed,
+  );
+  if (consChanged) changed = true;
+
+  let deposits: NodeResourceDeposit[];
+  if (coordOffset === 0 && hasValidDeposits(entry.deposits)) {
+    deposits = entry.deposits;
+  } else {
+    changed = true;
+    const genNode = node ?? {
+      id: entry.nodeId,
+      terrain: 'sawah' as const,
+      riverside: true,
+      coastal: false,
+      mountainPass: false,
+    };
+    deposits = generateNodeDeposits(genNode, tileRows, collectOccupiedTiles(placed));
+  }
+
+  return {
+    village: {
+      nodeId: entry.nodeId,
+      name: entry.name,
+      tier,
+      tileRows,
+      deposits,
+      placedBuildings: placed,
+      activeConstructions,
+    },
+    changed,
+  };
+}
+
 export function migrateNodeVillages(state: GameState): GameState {
   const homeNodeId = state.playerVillage.homeNodeId;
   const existing =
@@ -583,18 +1480,20 @@ export function migrateNodeVillages(state: GameState): GameState {
   let changed = state.nodeVillages !== existing;
   const migrated: Record<string, NodeVillageData> = {};
 
-  // Preserve classic layout on every existing entry that lacks tileRows so active saves never shift
+  const playerFactionTier = state.factions?.[state.playerFactionId]?.tier;
+  const homeFallbackTier: VillageTier = (() => {
+    const fromPv = normalizeVillageTier(state.playerVillage.tier);
+    const fromFac = normalizeVillageTier(playerFactionTier);
+    return VILLAGE_TIER_ORDER[fromPv] >= VILLAGE_TIER_ORDER[fromFac] ? fromPv : fromFac;
+  })();
+
+  // Preserve layout on every existing entry, expanding 14x14 saves cleanly into centered 18x18
   for (const [nid, entry] of Object.entries(existing)) {
     if (!entry || !Array.isArray(entry.placedBuildings)) continue;
-    if (hasValidTileRows(entry.tileRows)) {
-      migrated[nid] = entry;
-    } else {
-      changed = true;
-      migrated[nid] = {
-        ...entry,
-        tileRows: [...VILLAGE_TILE_ROWS],
-      };
-    }
+    const fallbackTier: VillageTier = nid === homeNodeId ? homeFallbackTier : 'desa';
+    const res = normalizeVillageEntry(entry, fallbackTier, state.nodes?.[nid]);
+    if (res.changed) changed = true;
+    migrated[nid] = res.village;
   }
 
   if (!migrated[homeNodeId]) {
@@ -603,20 +1502,45 @@ export function migrateNodeVillages(state: GameState): GameState {
       ? state.playerVillage.placedBuildings.map((b) => ({ ...b }))
       : [];
 
-    migrated[homeNodeId] = {
-      nodeId: homeNodeId,
-      name: state.playerVillage.name,
-      tileRows: [...VILLAGE_TILE_ROWS],
-      placedBuildings: legacyPlaced,
-    };
+    const res = normalizeVillageEntry(
+      {
+        nodeId: homeNodeId,
+        name: state.playerVillage.name,
+        tileRows: [...CLASSIC_VILLAGE_TILE_ROWS_14],
+        placedBuildings: legacyPlaced,
+      },
+      homeFallbackTier,
+      state.nodes?.[homeNodeId],
+    );
+    migrated[homeNodeId] = res.village;
+  }
+
+  const homeVillage = migrated[homeNodeId];
+  const syncedPlayerTier = homeVillage ? homeVillage.tier : normalizeVillageTier(state.playerVillage.tier);
+  if (state.playerVillage.tier !== syncedPlayerTier) {
+    changed = true;
   }
 
   if (!changed) {
     return state;
   }
 
+  const homeLayout = homeVillage
+    ? computeVillageLayoutStats(homeVillage.placedBuildings)
+    : {
+        baseDefenseScore: state.playerVillage.baseDefenseScore,
+        adjacencyBonusPct: state.playerVillage.adjacencyBonusPct,
+      };
+
   return {
     ...state,
+    playerVillage: {
+      ...state.playerVillage,
+      tier: syncedPlayerTier,
+      placedBuildings: homeVillage ? homeVillage.placedBuildings.map((b) => ({ ...b })) : state.playerVillage.placedBuildings,
+      baseDefenseScore: homeLayout.baseDefenseScore,
+      adjacencyBonusPct: homeLayout.adjacencyBonusPct,
+    },
     nodeVillages: migrated,
   };
 }
@@ -634,7 +1558,11 @@ export function getOrCreateNodeVillage(
   const needsMigration =
     !state.nodeVillages ||
     (nodeId === state.playerVillage.homeNodeId && !rawExisting) ||
-    (Boolean(rawExisting) && !hasValidTileRows(rawExisting?.tileRows));
+    (Boolean(rawExisting) &&
+      (!hasValidTileRows(rawExisting?.tileRows) ||
+        !isValidVillageTier(rawExisting?.tier) ||
+        !Array.isArray(rawExisting?.activeConstructions) ||
+        !hasValidDeposits(rawExisting?.deposits)));
   const baseState = needsMigration ? migrateNodeVillages(state) : state;
 
   const existing = baseState.nodeVillages[nodeId];
@@ -644,21 +1572,26 @@ export function getOrCreateNodeVillage(
 
   const tileRows = generateVillageTileRows(node);
   const pos = findValidPendopoPosition(tileRows);
+  const initialPlaced: PlacedVillageBuilding[] = [
+    {
+      uid: `vb_pendopo_${nodeId}`,
+      type: 'pendopo',
+      gx: pos.gx,
+      gy: pos.gy,
+      size: VILLAGE_BUILDING_META.pendopo.size,
+      level: 1,
+      pendingHarvest: 0,
+    },
+  ];
+  const deposits = generateNodeDeposits(node, tileRows, collectOccupiedTiles(initialPlaced));
   const newVillage: NodeVillageData = {
     nodeId,
     name: node.name,
+    tier: 'desa',
     tileRows,
-    placedBuildings: [
-      {
-        uid: `vb_pendopo_${nodeId}`,
-        type: 'pendopo',
-        gx: pos.gx,
-        gy: pos.gy,
-        size: VILLAGE_BUILDING_META.pendopo.size,
-        level: 1,
-        pendingHarvest: 0,
-      },
-    ],
+    deposits,
+    placedBuildings: initialPlaced,
+    activeConstructions: [],
   };
 
   return {
@@ -999,30 +1932,20 @@ export function createInitialState(playerFactionId: string, startingNodeId?: str
   const homeNode = nodes[resolvedHomeNodeId];
   const homeShortName = homeNode ? homeNode.name.split(' (')[0] : playerDef.capitalName;
 
-  const starterPlaced: PlacedVillageBuilding[] = [
-    { uid: 'vb_pendopo', type: 'pendopo', gx: 6, gy: 6, size: 2, level: 1, pendingHarvest: 0 },
-    { uid: 'vb_sawah_1', type: 'sawah', gx: 1, gy: 10, size: 2, level: 1, pendingHarvest: 24 },
-    { uid: 'vb_lumbung_1', type: 'lumbung', gx: 9, gy: 5, size: 2, level: 1, pendingHarvest: 0 },
-    { uid: 'vb_jati_1', type: 'jati', gx: 1, gy: 1, size: 2, level: 1, pendingHarvest: 16 },
-    { uid: 'vb_barak_1', type: 'barak', gx: 8, gy: 8, size: 2, level: 1, pendingHarvest: 0 },
-    { uid: 'vb_pelabuhan_1', type: 'pelabuhan', gx: 11, gy: 10, size: 2, level: 1, pendingHarvest: 12 },
-    { uid: 'vb_wall_1', type: 'tembok', gx: 5, gy: 5, size: 1, level: 1, pendingHarvest: 0 },
-    { uid: 'vb_wall_2', type: 'tembok', gx: 6, gy: 5, size: 1, level: 1, pendingHarvest: 0 },
-    { uid: 'vb_wall_3', type: 'tembok', gx: 7, gy: 5, size: 1, level: 1, pendingHarvest: 0 },
-    { uid: 'vb_wall_4', type: 'tembok', gx: 8, gy: 5, size: 1, level: 1, pendingHarvest: 0 },
-    { uid: 'vb_road_1', type: 'jalan', gx: 6, gy: 8, size: 1, level: 1, pendingHarvest: 0 },
-    { uid: 'vb_road_2', type: 'jalan', gx: 7, gy: 8, size: 1, level: 1, pendingHarvest: 0 },
-    { uid: 'vb_road_3', type: 'jalan', gx: 7, gy: 9, size: 1, level: 1, pendingHarvest: 0 },
-  ];
+  const homeTileRows = homeNode ? generateVillageTileRows(homeNode) : [...VILLAGE_TILE_ROWS];
+  const starterPlaced: PlacedVillageBuilding[] = buildStarterPlacedBuildings(homeTileRows);
+  const homeDeposits = homeNode
+    ? generateNodeDeposits(homeNode, homeTileRows, collectOccupiedTiles(starterPlaced))
+    : [];
   const initialLayoutStats = computeVillageLayoutStats(starterPlaced);
 
   const playerVillage: PlayerVillage = {
     name:
       resolvedHomeNodeId !== playerDef.capitalNodeId
-        ? `Dusun ${homeShortName}`
-        : `Dusun ${playerDef.capitalName} Baru`,
+        ? `Desa ${homeShortName}`
+        : `Desa ${playerDef.capitalName} Baru`,
     homeNodeId: resolvedHomeNodeId,
-    tier: 'dusun',
+    tier: 'desa',
     role: 'Kepala Dusun',
     placedBuildings: starterPlaced,
     baseDefenseScore: initialLayoutStats.baseDefenseScore,
@@ -1083,8 +2006,8 @@ export function createInitialState(playerFactionId: string, startingNodeId?: str
     },
     {
       id: 'q_pendopo2',
-      title: 'Naik Tingkat Menjadi Desa',
-      description: 'Upgrade Pendopo Agung ke Lv.2 untuk membuka kemakmuran desa.',
+      title: 'Perkuat Balai Agung',
+      description: 'Upgrade Balai Agung ke Lv.2 untuk membuka Pandai Besi, Menara Jaga, & batas Lv.2.',
       targetView: 'village',
       completed: false,
       claimed: false,
@@ -1094,7 +2017,7 @@ export function createInitialState(playerFactionId: string, startingNodeId?: str
     {
       id: 'q_donate',
       title: 'Bakti Logistik Fraksi',
-      description: 'Kirim sumbangan supply ke fraksimu lewat panel Pendopo Agung.',
+      description: 'Kirim sumbangan supply ke fraksimu lewat panel Balai Agung.',
       targetView: 'village',
       completed: false,
       claimed: false,
@@ -1137,8 +2060,11 @@ export function createInitialState(playerFactionId: string, startingNodeId?: str
     [resolvedHomeNodeId]: {
       nodeId: resolvedHomeNodeId,
       name: playerVillage.name,
-      tileRows: [...VILLAGE_TILE_ROWS],
+      tier: 'desa',
+      tileRows: homeTileRows,
+      deposits: homeDeposits,
       placedBuildings: starterPlaced.map((b) => ({ ...b })),
+      activeConstructions: [],
     },
   };
 
@@ -2359,7 +3285,7 @@ export function syncQuests(state: GameState): void {
     state.nodeVillages?.[state.playerVillage.homeNodeId]?.placedBuildings ??
     state.playerVillage.placedBuildings;
   const pendopo = placed.find((x) => x.type === 'pendopo');
-  const hasCraft = placed.some((x) => x.type === 'pandai_besi' || x.type === 'pasar');
+  const hasCraft = placed.some((x) => (x.type === 'pandai_besi' || x.type === 'pasar') && x.level >= 1);
   const ownedCount = getFactionNodes(state, state.playerFactionId).length;
   state.quests = state.quests.map((q) => {
     if (q.completed) return q;
@@ -2384,8 +3310,13 @@ export function tickWorld(rawState: GameState, deltaGameMinutes: number): GameSt
   for (const [nid, nv] of Object.entries(rawState.nodeVillages ?? {})) {
     clonedNodeVillages[nid] = {
       ...nv,
+      tier: normalizeVillageTier(nv.tier),
       tileRows: hasValidTileRows(nv.tileRows) ? [...nv.tileRows] : [...VILLAGE_TILE_ROWS],
+      deposits: Array.isArray(nv.deposits) ? nv.deposits.map((d) => ({ ...d })) : undefined,
       placedBuildings: nv.placedBuildings.map((b) => ({ ...b })),
+      activeConstructions: Array.isArray(nv.activeConstructions)
+        ? nv.activeConstructions.map((c) => ({ ...c }))
+        : [],
     };
   }
   const state: GameState = {
@@ -2628,9 +3559,91 @@ export function tickWorld(rawState: GameState, deltaGameMinutes: number): GameSt
   // Lightweight AI step
   runAiStep(state, deltaHours);
 
+  // Tick real-time builder construction & upgrade queues across all player villages
+  const homeNodeId = state.playerVillage.homeNodeId;
+  const playerFaction = state.factions[state.playerFactionId];
+  const playerDef = FACTIONS_BY_ID[state.playerFactionId];
+
+  for (const [nid, nv] of Object.entries(state.nodeVillages)) {
+    if (!nv.activeConstructions || nv.activeConstructions.length === 0) continue;
+
+    const stillBuilding: ActiveConstruction[] = [];
+    let villageChanged = false;
+
+    for (const c of nv.activeConstructions) {
+      c.remainingGameMinutes = Math.max(0, c.remainingGameMinutes - deltaGameMinutes);
+      if (c.remainingGameMinutes > 0) {
+        stillBuilding.push(c);
+        continue;
+      }
+
+      // Construction or upgrade finished!
+      villageChanged = true;
+      const target = nv.placedBuildings.find((b) => b.uid === c.buildingUid);
+      const meta = VILLAGE_BUILDING_META[c.buildingType];
+      if (!target || !meta) continue;
+
+      target.level = c.targetLevel;
+      state.stats.upgrades += 1;
+
+      if (c.kind === 'build') {
+        const contrib = c.buildingType === 'jalan' ? 2 : c.buildingType === 'tembok' ? 5 : 20;
+        if (playerFaction) playerFaction.contributionPoints += contrib;
+        addNotification(
+          state,
+          `${meta.icon} Pembangunan ${meta.name} di ${nv.name} selesai! (Lv.1)`,
+          'success',
+        );
+      } else {
+        if (playerFaction) playerFaction.contributionPoints += 25;
+        let extraMsg = '';
+        if (c.buildingType === 'pendopo') {
+          const prevTier = normalizeVillageTier(nv.tier);
+          const derivedTier = deriveTierFromBalaiLevel(target.level);
+          if (VILLAGE_TIER_ORDER[derivedTier] > VILLAGE_TIER_ORDER[prevTier]) {
+            nv.tier = derivedTier;
+            const newSlots = getVillageBuilderSlotCount(derivedTier);
+            extraMsg += ` Naik ke tier ${VILLAGE_TIER_LABELS[derivedTier]} (+slot tukang → ${newSlots})!`;
+            if (nid === homeNodeId && playerDef) {
+              const shortPlace = state.nodes[homeNodeId]?.name.split(' (')[0] ?? playerDef.capitalName;
+              nv.name =
+                derivedTier === 'kerajaan'
+                  ? `Kerajaan ${shortPlace} Agung`
+                  : derivedTier === 'kadipaten'
+                    ? `Kadipaten ${shortPlace} Raya`
+                    : nv.name;
+              state.playerVillage.tier = derivedTier;
+              state.playerVillage.name = nv.name;
+            }
+          }
+          const unlocked = getUnlockedBuildingsAtBalaiLevel(target.level);
+          if (unlocked.length > 0) {
+            const unlockNames = unlocked.map((id) => VILLAGE_BUILDING_META[id].name).join(', ');
+            extraMsg += ` Membuka: ${unlockNames}.`;
+          }
+          extraMsg += ` Batas level bangunan kini Lv.${target.level}.`;
+        }
+        addNotification(
+          state,
+          `${meta.icon} ${meta.name} di ${nv.name} selesai ditingkatkan ke Lv.${target.level}!${extraMsg}`,
+          'success',
+        );
+      }
+    }
+
+    nv.activeConstructions = stillBuilding;
+
+    if (villageChanged && nid === homeNodeId) {
+      const statsLayout = computeVillageLayoutStats(nv.placedBuildings);
+      state.playerVillage.placedBuildings = nv.placedBuildings.map((b) => ({ ...b }));
+      state.playerVillage.baseDefenseScore = statsLayout.baseDefenseScore;
+      state.playerVillage.adjacencyBonusPct = statsLayout.adjacencyBonusPct;
+      syncHomeMacroFromVillage(state, nv.placedBuildings);
+    }
+  }
+
   // Player home village harvest buildup & role rank sync (layout synergy x home terrain x local tile)
   // Note: non-home node interiors do not affect world production in this phase.
-  const homeNodeId = state.playerVillage.homeNodeId;
   const homeVillage = state.nodeVillages[homeNodeId];
   if (homeVillage) {
     for (const bState of homeVillage.placedBuildings) {
@@ -2711,6 +3724,15 @@ export function upgradeNodeBuilding(
     return {
       state: rawState,
       error: `${node.name} bukan wilayah pesisir — Pelabuhan hanya bisa dibangun di daerah yang punya jalur laut.`,
+    };
+  }
+
+  const balaiLevel = getNodeBalaiLevel(rawState, nodeId);
+  const nextLevel = node.buildings[building] + 1;
+  if (nextLevel > balaiLevel) {
+    return {
+      state: rawState,
+      error: `Level ${building.toUpperCase()} di ${node.name} tidak boleh melebihi Balai Agung (Lv.${balaiLevel}). Masuk ke kota dan upgrade Balai Agung ke Lv.${nextLevel} terlebih dahulu.`,
     };
   }
 
@@ -3026,20 +4048,99 @@ export function stabilizeNode(
   return { state };
 }
 
+export interface FactionTierUpStatus {
+  currentTier: FactionTier;
+  nextTier: FactionTier | null;
+  ownedNodes: number;
+  minNodes: number;
+  nodesReady: boolean;
+  cost: Partial<ResourcePool>;
+  resourcesReady: boolean;
+  homeVillageStatus: VillageTierUpStatus | null;
+  interiorRequired: boolean;
+  interiorReady: boolean;
+  canUpgrade: boolean;
+  unmetReasons: string[];
+}
+
+export function getFactionTierUpStatus(state: GameState): FactionTierUpStatus {
+  const f = state.factions[state.playerFactionId];
+  const req = TIER_REQUIREMENTS[f.tier];
+  const owned = getFactionNodes(state, f.id);
+  const nodesReady = owned.length >= req.minNodes;
+  const resourcesReady = canAfford(f.resources, req.cost);
+
+  const homeVillage = state.nodeVillages?.[state.playerVillage.homeNodeId];
+  const interiorRequired = req.next === 'kadipaten' || req.next === 'kerajaan';
+
+  let homeVillageStatus: VillageTierUpStatus | null = null;
+  let interiorReady = true;
+
+  if (homeVillage && interiorRequired) {
+    const targetRequiredTier: VillageTier = req.next === 'kadipaten' ? 'desa' : 'kadipaten';
+    // Check interior completion for the tier being graduated from (even if home village already advanced)
+    const syntheticCheckVillage: NodeVillageData = {
+      ...homeVillage,
+      tier:
+        VILLAGE_TIER_ORDER[normalizeVillageTier(homeVillage.tier)] >
+        VILLAGE_TIER_ORDER[targetRequiredTier]
+          ? targetRequiredTier
+          : normalizeVillageTier(homeVillage.tier),
+    };
+    homeVillageStatus = getVillageTierUpStatus(syntheticCheckVillage);
+    interiorReady = homeVillageStatus.interiorFilled;
+  }
+
+  const unmetReasons: string[] = [];
+  if (!req.next) {
+    unmetReasons.push('Sudah mencapai tier tertinggi Kerajaan / Kesultanan.');
+  } else {
+    if (!nodesReady) {
+      unmetReasons.push(
+        `Butuh minimal ${req.minNodes} wilayah dikuasai (saat ini ${owned.length}/${req.minNodes}).`,
+      );
+    }
+    if (interiorRequired && homeVillageStatus && !interiorReady) {
+      const missingNames = homeVillageStatus.requirements
+        .filter((r) => r.status !== 'built')
+        .map((r) => r.name)
+        .join(', ');
+      unmetReasons.push(
+        `Interior desa utama belum lengkap (${homeVillageStatus.builtCount}/${homeVillageStatus.totalCount}): belum selesai dibangun → ${missingNames}.`,
+      );
+    }
+    if (!resourcesReady) {
+      unmetReasons.push('Sumber daya fraksi belum mencukupi untuk naik tier.');
+    }
+  }
+
+  return {
+    currentTier: f.tier,
+    nextTier: req.next,
+    ownedNodes: owned.length,
+    minNodes: req.minNodes,
+    nodesReady,
+    cost: req.cost,
+    resourcesReady,
+    homeVillageStatus,
+    interiorRequired,
+    interiorReady,
+    canUpgrade: Boolean(req.next) && nodesReady && interiorReady && resourcesReady,
+    unmetReasons,
+  };
+}
+
 export function upgradeFactionTier(rawState: GameState): { state: GameState; error?: string } {
   const f = rawState.factions[rawState.playerFactionId];
   const req = TIER_REQUIREMENTS[f.tier];
   if (!req.next) return { state: rawState, error: 'Sudah mencapai tier tertinggi Kerajaan.' };
 
-  const owned = getFactionNodes(rawState, f.id);
-  if (owned.length < req.minNodes) {
+  const status = getFactionTierUpStatus(rawState);
+  if (!status.canUpgrade) {
     return {
       state: rawState,
-      error: `Butuh minimal ${req.minNodes} wilayah untuk naik ke ${TIER_REQUIREMENTS[req.next].label}.`,
+      error: status.unmetReasons[0] ?? 'Syarat naik tier belum terpenuhi.',
     };
-  }
-  if (!canAfford(f.resources, req.cost)) {
-    return { state: rawState, error: 'Resource belum memenuhi syarat naik tier.' };
   }
 
   const nextTier = req.next;
@@ -3381,13 +4482,34 @@ export function placeVillageBuilding(
   }
 
   const placed = village.placedBuildings;
-  const pendopoLvl = placed.find((b) => b.type === 'pendopo')?.level ?? 1;
+  const balaiLvl = getVillageBalaiLevel(village);
+  const currentTier = normalizeVillageTier(village.tier);
+
+  if (
+    meta.unlockBalaiLevel > balaiLvl ||
+    VILLAGE_TIER_ORDER[meta.unlockTier] > VILLAGE_TIER_ORDER[currentTier]
+  ) {
+    return {
+      state: rawState,
+      error: `${meta.name} masih terkunci! Upgrade Balai Agung ke Lv.${meta.unlockBalaiLevel} (Tier ${VILLAGE_TIER_LABELS[meta.unlockTier]}) terlebih dahulu.`,
+    };
+  }
+
+  const maxSlots = getVillageBuilderSlotCount(currentTier);
+  const usedSlots = village.activeConstructions.length;
+  if (usedSlots >= maxSlots) {
+    return {
+      state: rawState,
+      error: `Semua slot tukang sedang sibuk (${usedSlots}/${maxSlots}). Tunggu salah satu pembangunan selesai atau naikkan tier desa untuk menambah tukang.`,
+    };
+  }
+
   const currentCount = placed.filter((b) => b.type === type).length;
-  const limit = meta.maxCount(pendopoLvl);
+  const limit = meta.maxCount(balaiLvl);
   if (currentCount >= limit) {
     return {
       state: rawState,
-      error: `Batas ${meta.name} saat ini ${limit} unit. Upgrade Pendopo Agung untuk menambah slot!`,
+      error: `Batas ${meta.name} saat ini ${limit} unit. Upgrade Balai Agung untuk menambah batas bangunan!`,
     };
   }
 
@@ -3410,11 +4532,21 @@ export function placeVillageBuilding(
   }
 
   const uid = nextId(`vb_${type}`);
+  const buildDuration = getBuildingBuildMinutes(type, 1);
   const newPlaced: PlacedVillageBuilding[] = [
     ...placed.map((b) => ({ ...b })),
-    { uid, type, gx, gy, size: meta.size, level: 1, pendingHarvest: 0 },
+    { uid, type, gx, gy, size: meta.size, level: 0, pendingHarvest: 0 },
   ];
-  const statsLayout = computeVillageLayoutStats(newPlaced);
+  const newConstruction: ActiveConstruction = {
+    id: nextId('cons'),
+    kind: 'build',
+    buildingUid: uid,
+    buildingType: type,
+    targetLevel: 1,
+    remainingGameMinutes: buildDuration,
+    totalGameMinutes: buildDuration,
+  };
+  const newConstructions = [...village.activeConstructions.map((c) => ({ ...c })), newConstruction];
 
   const state: GameState = {
     ...baseState,
@@ -3422,8 +4554,7 @@ export function placeVillageBuilding(
     playerVillage: isHomeNode
       ? {
           ...baseState.playerVillage,
-          baseDefenseScore: statsLayout.baseDefenseScore,
-          adjacencyBonusPct: statsLayout.adjacencyBonusPct,
+          placedBuildings: newPlaced.map((b) => ({ ...b })),
         }
       : baseState.playerVillage,
     nodeVillages: {
@@ -3431,6 +4562,7 @@ export function placeVillageBuilding(
       [targetNodeId]: {
         ...village,
         placedBuildings: newPlaced,
+        activeConstructions: newConstructions,
       },
     },
     factions: {
@@ -3438,22 +4570,16 @@ export function placeVillageBuilding(
       [baseState.playerFactionId]: {
         ...faction,
         resources: { ...faction.resources },
-        contributionPoints: faction.contributionPoints + (type === 'jalan' ? 2 : type === 'tembok' ? 5 : 20),
       },
-    },
-    stats: {
-      ...baseState.stats,
-      upgrades: baseState.stats.upgrades + 1,
     },
   };
 
   spendResources(state.factions[baseState.playerFactionId].resources, cost);
-  if (isHomeNode) {
-    syncHomeMacroFromVillage(state, newPlaced);
-    recomputeSupplyAndRates(state);
-    syncQuests(state);
-  }
-  addNotification(state, `${meta.icon} ${meta.name} berhasil didirikan di petak (${gx},${gy})!`, 'success');
+  addNotification(
+    state,
+    `🔨 Pembangunan ${meta.name} dimulai (${formatBuildDuration(buildDuration)}). Slot tukang: ${newConstructions.length}/${maxSlots}.`,
+    'info',
+  );
   return { state, uid };
 }
 
@@ -3474,6 +4600,9 @@ export function moveVillageBuilding(
   const placed = village.placedBuildings;
   const target = placed.find((b) => b.uid === uid);
   if (!target) return { state: rawState, error: 'Bangunan tidak ditemukan.' };
+  if (village.activeConstructions.some((c) => c.buildingUid === uid)) {
+    return { state: rawState, error: 'Bangunan yang sedang dikerjakan tukang tidak dapat dipindahkan.' };
+  }
 
   const moveIssue = getVillagePlacementIssue(placed, target.type, gx, gy, target.size, uid, village.tileRows);
   if (moveIssue) {
@@ -3489,6 +4618,7 @@ export function moveVillageBuilding(
     playerVillage: isHomeNode
       ? {
           ...baseState.playerVillage,
+          placedBuildings: newPlaced.map((b) => ({ ...b })),
           baseDefenseScore: statsLayout.baseDefenseScore,
           adjacencyBonusPct: statsLayout.adjacencyBonusPct,
         }
@@ -3529,7 +4659,10 @@ export function demolishVillageBuilding(
   const target = placed.find((b) => b.uid === uid);
   if (!target) return { state: rawState, error: 'Bangunan tidak ditemukan.' };
   if (target.type === 'pendopo') {
-    return { state: rawState, error: 'Pendopo Agung tidak dapat dibongkar.' };
+    return { state: rawState, error: 'Balai Agung tidak dapat dibongkar.' };
+  }
+  if (village.activeConstructions.some((c) => c.buildingUid === uid)) {
+    return { state: rawState, error: 'Bangunan yang sedang dikerjakan tukang tidak dapat dibongkar.' };
   }
 
   const meta = VILLAGE_BUILDING_META[target.type];
@@ -3549,6 +4682,7 @@ export function demolishVillageBuilding(
     playerVillage: isHomeNode
       ? {
           ...baseState.playerVillage,
+          placedBuildings: newPlaced.map((b) => ({ ...b })),
           baseDefenseScore: statsLayout.baseDefenseScore,
           adjacencyBonusPct: statsLayout.adjacencyBonusPct,
         }
@@ -3581,7 +4715,6 @@ export function upgradePlacedBuilding(
   nodeId?: string,
 ): { state: GameState; error?: string } {
   const targetNodeId = nodeId ?? rawState.playerVillage.homeNodeId;
-  const isHomeNode = targetNodeId === rawState.playerVillage.homeNodeId;
   const { state: baseState, village } = getOrCreateNodeVillage(rawState, targetNodeId);
   if (!village) {
     return { state: rawState, error: 'Wilayah ini bukan milik fraksimu.' };
@@ -3591,64 +4724,35 @@ export function upgradePlacedBuilding(
   const bState = placed.find((b) => b.uid === uid);
   if (!bState) return { state: rawState, error: 'Bangunan tidak ditemukan.' };
   const meta = VILLAGE_BUILDING_META[bState.type];
-  if (bState.level >= meta.maxLevel) {
-    return { state: rawState, error: `${meta.name} sudah mencapai level maksimal (Lv.${meta.maxLevel}).` };
-  }
 
-  const levelMult = 1 + bState.level * 0.5;
-  const def = FACTIONS_BY_ID[baseState.playerFactionId];
-  const cost: Partial<ResourcePool> = {};
-  for (const [k, v] of Object.entries(meta.baseCost)) {
-    if (!v) continue;
-    let val = Math.round(v * levelMult);
-    if (bState.type === 'pelabuhan' && k === 'kayu') {
-      val = Math.round(val * def.modifiers.shipCostMult);
-    }
-    cost[k as keyof ResourcePool] = val;
+  const check = getBuildingUpgradeCheck(baseState, village, bState);
+  if (!check.canUpgrade) {
+    return { state: rawState, error: check.reason ?? 'Upgrade tidak dapat dimulai.' };
   }
 
   const faction = baseState.factions[baseState.playerFactionId];
-  if (!canAfford(faction.resources, cost)) {
-    return { state: rawState, error: 'Resource belum cukup untuk upgrade bangunan ini.' };
-  }
-
   const newLevel = bState.level + 1;
-  const newPlaced = placed.map((b) => (b.uid === uid ? { ...b, level: newLevel } : { ...b }));
-  const statsLayout = computeVillageLayoutStats(newPlaced);
+  const currentTier = normalizeVillageTier(village.tier);
+  const maxSlots = getVillageBuilderSlotCount(currentTier);
 
-  let nextVillageTier = baseState.playerVillage.tier;
-  let newVillageName = baseState.playerVillage.name;
-  if (isHomeNode) {
-    if (bState.type === 'pendopo') {
-      if (newLevel >= 4) nextVillageTier = 'kadipaten';
-      else if (newLevel >= 2) nextVillageTier = 'desa';
-    }
-    newVillageName =
-      nextVillageTier === 'kadipaten'
-        ? `Kadipaten ${def.capitalName} Raya`
-        : nextVillageTier === 'desa'
-          ? `Desa ${def.capitalName} Maju`
-          : baseState.playerVillage.name;
-  }
+  const newConstruction: ActiveConstruction = {
+    id: nextId('cons'),
+    kind: 'upgrade',
+    buildingUid: uid,
+    buildingType: bState.type,
+    targetLevel: newLevel,
+    remainingGameMinutes: check.durationMinutes,
+    totalGameMinutes: check.durationMinutes,
+  };
+  const newConstructions = [...village.activeConstructions.map((c) => ({ ...c })), newConstruction];
 
   const state: GameState = {
     ...baseState,
-    nodes: isHomeNode ? { ...baseState.nodes } : baseState.nodes,
-    playerVillage: isHomeNode
-      ? {
-          ...baseState.playerVillage,
-          tier: nextVillageTier,
-          name: newVillageName,
-          baseDefenseScore: statsLayout.baseDefenseScore,
-          adjacencyBonusPct: statsLayout.adjacencyBonusPct,
-        }
-      : baseState.playerVillage,
     nodeVillages: {
       ...baseState.nodeVillages,
       [targetNodeId]: {
         ...village,
-        name: isHomeNode ? newVillageName : village.name,
-        placedBuildings: newPlaced,
+        activeConstructions: newConstructions,
       },
     },
     factions: {
@@ -3656,25 +4760,17 @@ export function upgradePlacedBuilding(
       [baseState.playerFactionId]: {
         ...faction,
         resources: { ...faction.resources },
-        contributionPoints: faction.contributionPoints + 25,
       },
-    },
-    stats: {
-      ...baseState.stats,
-      upgrades: baseState.stats.upgrades + 1,
     },
   };
 
-  spendResources(state.factions[baseState.playerFactionId].resources, cost);
-  if (isHomeNode) {
-    syncHomeMacroFromVillage(state, newPlaced);
-    recomputeSupplyAndRates(state);
-    syncQuests(state);
-  }
+  spendResources(state.factions[baseState.playerFactionId].resources, check.cost);
+  const tierSuffix =
+    check.isTierUp && check.nextTier ? ` → Tier ${VILLAGE_TIER_LABELS[check.nextTier]}` : '';
   addNotification(
     state,
-    `${meta.icon} ${meta.name} naik ke Lv.${newLevel}! (+25 Poin Kontribusi Fraksi)`,
-    'success',
+    `🔨 Peningkatan ${meta.name} ke Lv.${newLevel}${tierSuffix} dimulai (${formatBuildDuration(check.durationMinutes)}). Slot tukang: ${newConstructions.length}/${maxSlots}.`,
+    'info',
   );
   return { state };
 }

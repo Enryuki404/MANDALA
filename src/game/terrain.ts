@@ -1,4 +1,15 @@
-import { GameState, MapNode, ResourceType, TerrainType, UnitType } from './types';
+import {
+  GameState,
+  InteriorTileChar,
+  MapNode,
+  NodeDepositType,
+  NodeResourceDeposit,
+  NodeType,
+  ResourceType,
+  TerrainType,
+  UnitType,
+  VillageBuildingId,
+} from './types';
 
 export type LandUnitClass = 'infanteri' | 'pemanah' | 'kavaleri' | 'meriam';
 
@@ -290,11 +301,17 @@ export const RESOURCE_ICON: Record<ResourceType, string> = {
 };
 
 // =========================================================================
-// DESAKU LOCAL TERRAIN TILES (14x14 isometric grid on village-bg.jpg)
-// P = Padang rumput, H = Hutan tepi, A = Air/Sungai, T = Terasering Sawah, S = Pasir Pesisir
+// DESAKU LOCAL TERRAIN TILES (18x18 isometric grid = 324 tiles, ~1.65x of 14x14)
+// P = Padang desa, L = Ladang subur, T = Sawah terasering, H = Hutan rimba,
+// A = Sungai & air, B = Bukit & dataran tinggi, S = Pasir pesisir
 // =========================================================================
 
-export type VillageTileType = 'P' | 'H' | 'A' | 'T' | 'S';
+export type VillageTileType = InteriorTileChar;
+
+export const LEGACY_VILLAGE_GRID_SIZE = 14;
+export const VILLAGE_GRID_SIZE = 18;
+export const LEGACY_GRID_OFFSET = Math.floor((VILLAGE_GRID_SIZE - LEGACY_VILLAGE_GRID_SIZE) / 2); // 2
+export const MIN_BUILDABLE_TILES = 115; // >2x previous 55-tile guarantee
 
 export interface VillageTileInfo {
   type: VillageTileType;
@@ -312,12 +329,19 @@ export const VILLAGE_TILE_INFO: Record<VillageTileType, VillageTileInfo> = {
     color: '#6fb353',
     rule: 'Semua bangunan darat (Dermaga bila bersebelahan air)',
   },
+  L: {
+    type: 'L',
+    name: 'Ladang Subur',
+    icon: '🌱',
+    color: '#9db84d',
+    rule: 'Semua bangunan darat; Sawah (+15% Beras) & Kebun Rempah (+20% Rempah)',
+  },
   H: {
     type: 'H',
-    name: 'Tepi Hutan',
+    name: 'Hutan Rimba',
     icon: '🌴',
     color: '#2d7a46',
-    rule: 'Penggergajian (+25% Kayu), Menara, Tembok, Jalan (Dermaga bila tepi air)',
+    rule: 'Penggergajian (+25% Kayu), Kebun Rempah (+25% Rempah), Menara, Tembok, Jalan',
   },
   A: {
     type: 'A',
@@ -328,10 +352,17 @@ export const VILLAGE_TILE_INFO: Record<VillageTileType, VillageTileInfo> = {
   },
   T: {
     type: 'T',
-    name: 'Terasering Subak',
+    name: 'Sawah Terasering',
     icon: '🌾',
     color: '#7FB069',
     rule: 'Khusus Sawah (+25% Beras)',
+  },
+  B: {
+    type: 'B',
+    name: 'Bukit & Dataran Tinggi',
+    icon: '⛰️',
+    color: '#8f7d63',
+    rule: 'Pandai Besi (+25% Besi), Menara Jaga, Ksatrian, Candi, Tembok & Jalan',
   },
   S: {
     type: 'S',
@@ -342,30 +373,137 @@ export const VILLAGE_TILE_INFO: Record<VillageTileType, VillageTileInfo> = {
   },
 };
 
-// Rows = gy (0..13, top-right to bottom-left), Cols = gx (0..13, top-left to bottom-right)
-// Synchronized with public/assets/village-bg.jpg:
-// - Top-left forest edge: H
-// - Upper-right & right river channel: A (river water) & S (riverbank/beach)
-// - Bottom-right sandy beach: S
-// - Bottom-left rice terraces: T
-export const VILLAGE_TILE_ROWS: readonly string[] = [
-  'HHHHSAAAASSSSA', // gy 0: top forest (0..3), river bank (4, 9..12), upper river & right bend (5..8, 13)
-  'HHHHPPPPPPPPSA', // gy 1: top forest (0..3), meadow (4..11), right riverbank (12), river (13)
-  'HHPPPPPPPPPPSA', // gy 2: top forest (0..1), meadow (2..11), right riverbank (12), river (13)
-  'HPPPPPPPPPPPSA', // gy 3: top forest (0), meadow (1..11), right riverbank (12), river (13)
-  'PPPPPPPPPPPPSS', // gy 4: meadow (0..11), right riverbank (12..13)
-  'PPPPPPPPPPPPSS', // gy 5: meadow (0..11), right riverbank (12..13)
-  'PPPPPPPPPPPPSS', // gy 6: meadow (0..11), right riverbank (12..13)
-  'TPPPPPPPPPPPSS', // gy 7: terrace (0), meadow (1..11), right riverbank/beach (12..13)
-  'TTPPPPPPPPPPSS', // gy 8: terrace (0..1), meadow (2..11), beach approach (12..13)
-  'TTTPPPPPPPPPSS', // gy 9: terrace (0..2), meadow (3..11), beach edge (12..13)
-  'TTTTPPPPPPPSSS', // gy 10: terrace (0..3), meadow (4..10), bottom-right beach (11..13)
-  'TTTTPPPPPPPSSS', // gy 11: terrace (0..3), meadow (4..10), bottom-right beach (11..13)
-  'TTTTPPPPPPPPSS', // gy 12: terrace (0..3), meadow (4..11), bottom-right beach (12..13)
-  'TTTTPPPPPPPPPP', // gy 13: terrace (0..3), meadow (4..13)
+export interface DepositMeta {
+  type: NodeDepositType;
+  name: string;
+  shortName: string;
+  terrainSource: string;
+  color: string;
+  accentColor: string;
+  unitLabel: string;
+  bonusBuildings: readonly VillageBuildingId[];
+  bonusDescription: string;
+}
+
+export const DEPOSIT_META: Record<NodeDepositType, DepositMeta> = {
+  kayu: {
+    type: 'kayu',
+    name: 'Deposit Kayu Rimba',
+    shortName: 'Kayu',
+    terrainSource: 'Hutan',
+    color: '#15803d',
+    accentColor: '#86efac',
+    unitLabel: 'kayu',
+    bonusBuildings: ['jati'],
+    bonusDescription: 'Penggergajian Jati dekat deposit ini mendapat +15% hasil Kayu.',
+  },
+  pangan: {
+    type: 'pangan',
+    name: 'Deposit Pangan Subur',
+    shortName: 'Pangan',
+    terrainSource: 'Sawah & Ladang Tepi Sungai',
+    color: '#ca8a04',
+    accentColor: '#fde047',
+    unitLabel: 'pangan',
+    bonusBuildings: ['sawah', 'lumbung'],
+    bonusDescription: 'Sawah dekat deposit ini mendapat +15% hasil Beras.',
+  },
+  batu: {
+    type: 'batu',
+    name: 'Deposit Batu Bukit',
+    shortName: 'Batu',
+    terrainSource: 'Bukit / Dataran Tinggi',
+    color: '#64748b',
+    accentColor: '#cbd5e1',
+    unitLabel: 'batu',
+    bonusBuildings: ['pandai_besi', 'benteng', 'tembok', 'candi'],
+    bonusDescription: 'Pandai Besi & Candi dekat batu bukit mendapat +15% hasil.',
+  },
+  besi: {
+    type: 'besi',
+    name: 'Deposit Bijih Besi',
+    shortName: 'Besi',
+    terrainSource: 'Bukit Vulkanik',
+    color: '#c2410c',
+    accentColor: '#fdba74',
+    unitLabel: 'besi',
+    bonusBuildings: ['pandai_besi'],
+    bonusDescription: 'Pandai Besi dekat bijih besi mendapat +15% hasil Besi.',
+  },
+  garam: {
+    type: 'garam',
+    name: 'Deposit Tambak Garam',
+    shortName: 'Garam',
+    terrainSource: 'Pasir Pesisir',
+    color: '#0284c7',
+    accentColor: '#bae6fd',
+    unitLabel: 'garam',
+    bonusBuildings: ['pelabuhan'],
+    bonusDescription: 'Dermaga dekat tambak garam mendapat +15% hasil Garam.',
+  },
+  rempah: {
+    type: 'rempah',
+    name: 'Deposit Rumpun Rempah',
+    shortName: 'Rempah',
+    terrainSource: 'Hutan & Ladang',
+    color: '#059669',
+    accentColor: '#6ee7b7',
+    unitLabel: 'rempah',
+    bonusBuildings: ['kebun_rempah', 'pasar'],
+    bonusDescription: 'Kebun Rempah & Pasar dekat rumpun ini mendapat +15% hasil.',
+  },
+};
+
+export const DEPOSIT_ORDER: readonly NodeDepositType[] = [
+  'kayu',
+  'pangan',
+  'batu',
+  'besi',
+  'garam',
+  'rempah',
 ];
 
-const VILLAGE_GRID_SIZE = VILLAGE_TILE_ROWS.length;
+const VALID_TILE_CHARS = new Set<string>(['P', 'L', 'H', 'A', 'T', 'B', 'S']);
+
+// Preserved legacy 14x14 classic layout (used only when migrating pre-Paket-Terrain saves lacking tileRows)
+export const CLASSIC_VILLAGE_TILE_ROWS_14: readonly string[] = [
+  'HHHHSAAAASSSSA',
+  'HHHHPPPPPPPPSA',
+  'HHPPPPPPPPPPSA',
+  'HPPPPPPPPPPPSA',
+  'PPPPPPPPPPPPSS',
+  'PPPPPPPPPPPPSS',
+  'PPPPPPPPPPPPSS',
+  'TPPPPPPPPPPPSS',
+  'TTPPPPPPPPPPSS',
+  'TTTPPPPPPPPPSS',
+  'TTTTPPPPPPPSSS',
+  'TTTTPPPPPPPSSS',
+  'TTTTPPPPPPPPSS',
+  'TTTTPPPPPPPPPP',
+];
+
+// 18x18 classic fallback (wraps CLASSIC_VILLAGE_TILE_ROWS_14 at offset +2 with hills, forest, river & ladang)
+export const VILLAGE_TILE_ROWS: readonly string[] = [
+  'BHHHHHSAAAAASSSSAA',
+  'BHHHHHSAAAAASSSSAA',
+  'HHHHHHHSAAAASSSSAA',
+  'HHHHHHPPPPPPPPSAAA',
+  'HHHHPPPPPPPPPPSAAA',
+  'HHHPPPPPPPPPPPSASS',
+  'LLPPPPPPPPPPPPSSSS',
+  'LLPPPPPPPPPPPPSSSS',
+  'LLPPPPPPPPPPPPSSSS',
+  'TTTPPPPPPPPPPPSSSS',
+  'TTTTPPPPPPPPPPSSSS',
+  'TTTTTPPPPPPPPPSSSS',
+  'TTTTTTPPPPPPPSSSSS',
+  'TTTTTTPPPPPPPSSSSS',
+  'TTTTTTPPPPPPPPSSSS',
+  'TTTTTTPPPPPPPPPPBB',
+  'TTTTLLLLPPPPPPBBBB',
+  'TTLLLLLLPPPPPPBBBB',
+];
 
 function resolveVillageRows(rows?: readonly string[]): readonly string[] {
   return rows && rows.length > 0 ? rows : VILLAGE_TILE_ROWS;
@@ -380,7 +518,8 @@ export function getVillageTileType(
   if (gy < 0 || gy >= activeRows.length) return 'A';
   const row = activeRows[gy];
   if (gx < 0 || gx >= row.length) return 'A';
-  return row[gx] as VillageTileType;
+  const ch = row[gx];
+  return VALID_TILE_CHARS.has(ch) ? (ch as VillageTileType) : 'P';
 }
 
 /** True when an in-bounds village tile has at least one 4-way cardinal neighbor of type 'A' (Sungai & Air). */
@@ -405,14 +544,42 @@ export function isVillageTileAdjacentToWater(
   return false;
 }
 
+export function minDistanceToTileType(
+  gx: number,
+  gy: number,
+  target: VillageTileType,
+  rows: readonly string[],
+  maxRadius = 4,
+): number {
+  let best = Infinity;
+  const h = rows.length;
+  for (let dy = -maxRadius; dy <= maxRadius; dy++) {
+    const ny = gy + dy;
+    if (ny < 0 || ny >= h) continue;
+    const row = rows[ny];
+    const w = row.length;
+    for (let dx = -maxRadius; dx <= maxRadius; dx++) {
+      const nx = gx + dx;
+      if (nx < 0 || nx >= w) continue;
+      if (row[nx] === target) {
+        const d = Math.abs(dx) + Math.abs(dy);
+        if (d < best) best = d;
+      }
+    }
+  }
+  return best;
+}
+
 // =========================================================================
-// DETERMINISTIC PER-NODE VILLAGE TERRAIN GENERATOR (14x14)
+// DETERMINISTIC PER-NODE VILLAGE TERRAIN GENERATOR (18x18)
 // =========================================================================
 
 export type VillageGeneratorNode = Pick<
   MapNode,
   'id' | 'terrain' | 'riverside' | 'coastal' | 'mountainPass'
->;
+> & {
+  type?: NodeType;
+};
 
 function hashStringSeed(input: string): number {
   let h = 2166136261 >>> 0; // FNV-1a 32-bit offset basis
@@ -463,27 +630,35 @@ function smoothNoise2D(seed: number, x: number, y: number, scale: number, salt: 
   return nx0 * (1 - uy) + nx1 * uy;
 }
 
-function distFromSide(gx: number, gy: number, side: number): number {
+/** Two-octave fractal smooth noise for organic terrain variance. */
+function fbmNoise2D(seed: number, x: number, y: number, scale: number, salt: number): number {
+  const coarse = smoothNoise2D(seed, x, y, scale, salt);
+  const fine = smoothNoise2D(seed, x + 13, y + 7, scale * 0.5, salt + 37);
+  return coarse * 0.68 + fine * 0.32;
+}
+
+function distFromSide(gx: number, gy: number, side: number, n = VILLAGE_GRID_SIZE): number {
   switch (side & 3) {
     case 0:
       return gy;
     case 1:
-      return VILLAGE_GRID_SIZE - 1 - gx;
+      return n - 1 - gx;
     case 2:
-      return VILLAGE_GRID_SIZE - 1 - gy;
+      return n - 1 - gy;
     default:
       return gx;
   }
 }
 
 function isInCenterReserve(gx: number, gy: number, cx: number, cy: number): boolean {
-  return gx >= cx - 1 && gx <= cx + 1 && gy >= cy - 1 && gy <= cy + 1;
+  return gx >= cx - 1 && gx <= cx + 2 && gy >= cy - 1 && gy <= cy + 2;
 }
 
 function countTiles(grid: VillageTileType[][], types: readonly VillageTileType[]): number {
+  const n = grid.length;
   let total = 0;
-  for (let gy = 0; gy < VILLAGE_GRID_SIZE; gy++) {
-    for (let gx = 0; gx < VILLAGE_GRID_SIZE; gx++) {
+  for (let gy = 0; gy < n; gy++) {
+    for (let gx = 0; gx < n; gx++) {
       if (types.includes(grid[gy][gx])) total++;
     }
   }
@@ -491,9 +666,8 @@ function countTiles(grid: VillageTileType[][], types: readonly VillageTileType[]
 }
 
 function getLandComponents(grid: VillageTileType[][]): [number, number][][] {
-  const visited: boolean[][] = Array.from({ length: VILLAGE_GRID_SIZE }, () =>
-    Array(VILLAGE_GRID_SIZE).fill(false),
-  );
+  const n = grid.length;
+  const visited: boolean[][] = Array.from({ length: n }, () => Array(n).fill(false));
   const components: [number, number][][] = [];
   const dirs: readonly [number, number][] = [
     [1, 0],
@@ -502,8 +676,8 @@ function getLandComponents(grid: VillageTileType[][]): [number, number][][] {
     [0, -1],
   ];
 
-  for (let gy = 0; gy < VILLAGE_GRID_SIZE; gy++) {
-    for (let gx = 0; gx < VILLAGE_GRID_SIZE; gx++) {
+  for (let gy = 0; gy < n; gy++) {
+    for (let gx = 0; gx < n; gx++) {
       if (visited[gy][gx] || grid[gy][gx] === 'A') continue;
       const comp: [number, number][] = [];
       const queue: [number, number][] = [[gx, gy]];
@@ -515,14 +689,7 @@ function getLandComponents(grid: VillageTileType[][]): [number, number][][] {
         for (const [dx, dy] of dirs) {
           const nx = x + dx;
           const ny = y + dy;
-          if (
-            nx >= 0 &&
-            ny >= 0 &&
-            nx < VILLAGE_GRID_SIZE &&
-            ny < VILLAGE_GRID_SIZE &&
-            !visited[ny][nx] &&
-            grid[ny][nx] !== 'A'
-          ) {
+          if (nx >= 0 && ny >= 0 && nx < n && ny < n && !visited[ny][nx] && grid[ny][nx] !== 'A') {
             visited[ny][nx] = true;
             queue.push([nx, ny]);
           }
@@ -538,7 +705,12 @@ function getLandComponents(grid: VillageTileType[][]): [number, number][][] {
  * Ensures all non-'A' tiles form a single 4-connected land mass so water never splits
  * the grid into disconnected islands without a land detour.
  */
-function ensureLandConnectivity(grid: VillageTileType[][], bridgeTile: VillageTileType = 'P'): void {
+function ensureLandConnectivity(
+  grid: VillageTileType[][],
+  bridgeTile: VillageTileType = 'P',
+  protectedTiles?: ReadonlySet<string>,
+): void {
+  const n = grid.length;
   const dirs: readonly [number, number][] = [
     [1, 0],
     [-1, 0],
@@ -546,7 +718,7 @@ function ensureLandConnectivity(grid: VillageTileType[][], bridgeTile: VillageTi
     [0, -1],
   ];
 
-  for (let guard = 0; guard < 32; guard++) {
+  for (let guard = 0; guard < 40; guard++) {
     const comps = getLandComponents(grid);
     if (comps.length <= 1) return;
 
@@ -554,7 +726,6 @@ function ensureLandConnectivity(grid: VillageTileType[][], bridgeTile: VillageTi
     const mainSet = new Set<string>(comps[0].map(([x, y]) => `${x},${y}`));
     const targetSet = new Set<string>(comps[1].map(([x, y]) => `${x},${y}`));
 
-    // Shortest path from main component to the next component through water tiles
     const parent = new Map<string, string | null>();
     const queue: [number, number][] = [];
     for (const [x, y] of comps[0]) {
@@ -571,7 +742,7 @@ function ensureLandConnectivity(grid: VillageTileType[][], bridgeTile: VillageTi
       for (const [dx, dy] of dirs) {
         const nx = x + dx;
         const ny = y + dy;
-        if (nx < 0 || ny < 0 || nx >= VILLAGE_GRID_SIZE || ny >= VILLAGE_GRID_SIZE) continue;
+        if (nx < 0 || ny < 0 || nx >= n || ny >= n) continue;
         const nk = `${nx},${ny}`;
         if (parent.has(nk)) continue;
         parent.set(nk, curKey);
@@ -585,14 +756,27 @@ function ensureLandConnectivity(grid: VillageTileType[][], bridgeTile: VillageTi
 
     if (!foundKey) return;
     let trace: string | null = foundKey;
+    let bridgedAny = false;
     while (trace) {
       if (!mainSet.has(trace) && !targetSet.has(trace)) {
         const [tx, ty] = trace.split(',').map(Number);
-        if (grid[ty][tx] === 'A') {
+        if (grid[ty][tx] === 'A' && !protectedTiles?.has(trace)) {
           grid[ty][tx] = bridgeTile;
+          bridgedAny = true;
         }
       }
       trace = parent.get(trace) ?? null;
+    }
+    if (!bridgedAny) {
+      // Fallback: allow bridging even if protectedTiles blocked every cell
+      trace = foundKey;
+      while (trace) {
+        if (!mainSet.has(trace) && !targetSet.has(trace)) {
+          const [tx, ty] = trace.split(',').map(Number);
+          if (grid[ty][tx] === 'A') grid[ty][tx] = bridgeTile;
+        }
+        trace = parent.get(trace) ?? null;
+      }
     }
   }
 }
@@ -605,12 +789,14 @@ function carveRiver(
   cy: number,
   options: {
     addThinSand: boolean;
+    addFertileBanks?: boolean;
     preferredSide?: number;
     bendIntoSide?: number;
     shortStream?: boolean;
+    wideChannel?: boolean;
   },
-): void {
-  const n = VILLAGE_GRID_SIZE;
+): [number, number][] {
+  const n = grid.length;
   const horizontal =
     options.preferredSide !== undefined
       ? (options.preferredSide & 1) === 1
@@ -624,20 +810,18 @@ function carveRiver(
         ? 0
         : 1;
 
-  // Keep the main channel offset away from the central Pendopo 3x3 reserve
-  const baseLane = sideBias === 0 ? 1 + Math.floor(rng() * 3) : n - 2 - Math.floor(rng() * 3);
-  const slope = (rng() - 0.5) * 0.45;
-  const waveFreq = 0.35 + rng() * 0.25;
+  const baseLane = sideBias === 0 ? 2 + Math.floor(rng() * 3) : n - 3 - Math.floor(rng() * 3);
+  const slope = (rng() - 0.5) * 0.42;
+  const waveFreq = 0.28 + rng() * 0.24;
   const wavePhase = rng() * Math.PI * 2;
-  const waveAmp = 0.9 + rng() * 0.9;
+  const waveAmp = 1.1 + rng() * 1.15;
 
-  // Choose where the natural land detour gap sits so the river feels continuous yet passable
-  const startStep = options.shortStream ? 2 + Math.floor(rng() * 2) : 0;
+  const startStep = options.shortStream ? 2 + Math.floor(rng() * 3) : 0;
   const endStep = options.shortStream
-    ? n - 2 - Math.floor(rng() * 2)
+    ? n - 3 - Math.floor(rng() * 3)
     : options.bendIntoSide !== undefined
       ? n - 1
-      : n - 2; // leave 1-tile detour at far end so land connects naturally
+      : n - 2;
 
   const riverCells: [number, number][] = [];
   let prevCoord: number | null = null;
@@ -652,22 +836,29 @@ function carveRiver(
     const gx = horizontal ? step : coord;
     const gy = horizontal ? coord : step;
 
-    // Nudge around central Pendopo reserve if the bend gets too close
     if (isInCenterReserve(gx, gy, cx, cy)) {
-      coord = sideBias === 0 ? Math.max(0, (horizontal ? cy : cx) - 2) : Math.min(n - 1, (horizontal ? cy : cx) + 2);
+      coord =
+        sideBias === 0
+          ? Math.max(0, (horizontal ? cy : cx) - 2)
+          : Math.min(n - 1, (horizontal ? cy : cx) + 3);
     }
 
     const fx = horizontal ? step : coord;
     const fy = horizontal ? coord : step;
     riverCells.push([fx, fy]);
 
-    // Connect diagonal steps with a 4-way elbow tile so the river channel looks continuous
     if (prevCoord !== null && Math.abs(coord - prevCoord) >= 1) {
-      const midStep = step;
-      const mx = horizontal ? midStep : prevCoord;
-      const my = horizontal ? prevCoord : midStep;
+      const mx = horizontal ? step : prevCoord;
+      const my = horizontal ? prevCoord : step;
       if (!isInCenterReserve(mx, my, cx, cy)) {
         riverCells.push([mx, my]);
+      }
+    }
+    if (options.wideChannel && hash2D(seed, fx, fy, 88) < 0.32) {
+      const wx = horizontal ? fx : Math.min(n - 1, fx + (sideBias === 0 ? -1 : 1));
+      const wy = horizontal ? Math.min(n - 1, fy + (sideBias === 0 ? -1 : 1)) : fy;
+      if (wx >= 0 && wy >= 0 && !isInCenterReserve(wx, wy, cx, cy)) {
+        riverCells.push([wx, wy]);
       }
     }
     prevCoord = coord;
@@ -679,13 +870,14 @@ function carveRiver(
     }
   }
 
+  const dirs: readonly [number, number][] = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ];
+
   if (options.addThinSand) {
-    const dirs: readonly [number, number][] = [
-      [1, 0],
-      [-1, 0],
-      [0, 1],
-      [0, -1],
-    ];
     for (const [rx, ry] of riverCells) {
       for (const [dx, dy] of dirs) {
         const nx = rx + dx;
@@ -698,6 +890,25 @@ function carveRiver(
       }
     }
   }
+
+  if (options.addFertileBanks) {
+    for (const [rx, ry] of riverCells) {
+      for (const [dx, dy] of dirs) {
+        const nx = rx + dx;
+        const ny = ry + dy;
+        if (nx < 0 || ny < 0 || nx >= n || ny >= n) continue;
+        if (grid[ny][nx] !== 'P' || isInCenterReserve(nx, ny, cx, cy)) continue;
+        const h = hash2D(seed, nx, ny, 93);
+        if (h < 0.38) {
+          grid[ny][nx] = 'T';
+        } else if (h < 0.68) {
+          grid[ny][nx] = 'L';
+        }
+      }
+    }
+  }
+
+  return riverCells;
 }
 
 function applyThinCoastSand(
@@ -707,150 +918,356 @@ function applyThinCoastSand(
   cx: number,
   cy: number,
 ): void {
-  const n = VILLAGE_GRID_SIZE;
+  const n = grid.length;
   for (let gy = 0; gy < n; gy++) {
     for (let gx = 0; gx < n; gx++) {
       if (isInCenterReserve(gx, gy, cx, cy)) continue;
       if (grid[gy][gx] === 'A') continue;
-      const d = distFromSide(gx, gy, side);
+      const d = distFromSide(gx, gy, side, n);
       if (d === 0 && hash2D(seed, gx, gy, 303) < 0.88) {
         grid[gy][gx] = 'S';
-      } else if (d === 1 && hash2D(seed, gx, gy, 304) < 0.22) {
+      } else if (d === 1 && hash2D(seed, gx, gy, 304) < 0.32) {
         grid[gy][gx] = 'S';
       }
     }
   }
 }
 
+function paintHillCluster(
+  grid: VillageTileType[][],
+  seed: number,
+  rng: () => number,
+  cx: number,
+  cy: number,
+  targetCount: number,
+  preferredSide: number,
+  salt: number,
+): void {
+  const n = grid.length;
+  if (targetCount <= 0) return;
+
+  const ridgeAnchors: { x: number; y: number }[] = [];
+  const anchorCount = 2 + Math.floor(rng() * 2);
+  for (let i = 0; i < anchorCount; i++) {
+    let ax = 1 + Math.floor(rng() * (n - 2));
+    let ay = 1 + Math.floor(rng() * (n - 2));
+    if (preferredSide === 0) ay = Math.floor(rng() * 4);
+    else if (preferredSide === 1) ax = n - 1 - Math.floor(rng() * 4);
+    else if (preferredSide === 2) ay = n - 1 - Math.floor(rng() * 4);
+    else if (preferredSide === 3) ax = Math.floor(rng() * 4);
+    if (!isInCenterReserve(ax, ay, cx, cy)) {
+      ridgeAnchors.push({ x: ax, y: ay });
+    }
+  }
+
+  const scored: { gx: number; gy: number; score: number }[] = [];
+  for (let gy = 0; gy < n; gy++) {
+    for (let gx = 0; gx < n; gx++) {
+      if (isInCenterReserve(gx, gy, cx, cy)) continue;
+      if (grid[gy][gx] === 'A' || grid[gy][gx] === 'S') continue;
+      const dSide = distFromSide(gx, gy, preferredSide, n);
+      const sideScore = Math.max(0, 4.5 - dSide) * 0.14;
+      const noise = fbmNoise2D(seed, gx, gy, 3.2, salt);
+      let anchorBoost = 0;
+      for (const a of ridgeAnchors) {
+        const d = Math.hypot(gx - a.x, gy - a.y);
+        if (d < 4.2) anchorBoost = Math.max(anchorBoost, (4.2 - d) * 0.2);
+      }
+      const centerDist = Math.hypot(gx - (cx + 0.5), gy - (cy + 0.5));
+      const centerPenalty = centerDist < 3.5 ? (3.5 - centerDist) * 0.25 : 0;
+      scored.push({
+        gx,
+        gy,
+        score: noise + sideScore + anchorBoost - centerPenalty,
+      });
+    }
+  }
+  scored.sort((a, b) => b.score - a.score || a.gy - b.gy || a.gx - b.gx);
+
+  let placed = 0;
+  for (const item of scored) {
+    if (placed >= targetCount) break;
+    if (grid[item.gy][item.gx] !== 'B') {
+      grid[item.gy][item.gx] = 'B';
+      placed++;
+    }
+  }
+}
+
+function paintLadangPatches(
+  grid: VillageTileType[][],
+  seed: number,
+  rng: () => number,
+  cx: number,
+  cy: number,
+  targetCount: number,
+  salt: number,
+): void {
+  const n = grid.length;
+  if (targetCount <= 0) return;
+
+  const patchCount = 2 + Math.floor(rng() * 3);
+  const patches: { x: number; y: number }[] = [];
+  for (let i = 0; i < patchCount; i++) {
+    const px = 2 + Math.floor(rng() * (n - 4));
+    const py = 2 + Math.floor(rng() * (n - 4));
+    patches.push({ x: px, y: py });
+  }
+
+  const scored: { gx: number; gy: number; score: number }[] = [];
+  for (let gy = 0; gy < n; gy++) {
+    for (let gx = 0; gx < n; gx++) {
+      if (isInCenterReserve(gx, gy, cx, cy)) continue;
+      if (grid[gy][gx] !== 'P') continue;
+      const noise = fbmNoise2D(seed, gx, gy, 3.6, salt);
+      let patchBoost = 0;
+      for (const p of patches) {
+        const d = Math.hypot(gx - p.x, gy - p.y);
+        if (d < 4.0) patchBoost = Math.max(patchBoost, (4.0 - d) * 0.19);
+      }
+      scored.push({ gx, gy, score: noise + patchBoost });
+    }
+  }
+  scored.sort((a, b) => b.score - a.score || a.gy - b.gy || a.gx - b.gx);
+
+  let placed = 0;
+  for (const item of scored) {
+    if (placed >= targetCount) break;
+    grid[item.gy][item.gx] = 'L';
+    placed++;
+  }
+}
+
+function paintForestGroves(
+  grid: VillageTileType[][],
+  seed: number,
+  rng: () => number,
+  cx: number,
+  cy: number,
+  targetCount: number,
+  preferredSide: number,
+  salt: number,
+): void {
+  const n = grid.length;
+  if (targetCount <= 0) return;
+
+  const groveCount = 2 + Math.floor(rng() * 2);
+  const groves: { x: number; y: number }[] = [];
+  for (let i = 0; i < groveCount; i++) {
+    const gx = 1 + Math.floor(rng() * (n - 2));
+    const gy = 1 + Math.floor(rng() * (n - 2));
+    if (Math.hypot(gx - cx, gy - cy) >= 3.2) {
+      groves.push({ x: gx, y: gy });
+    }
+  }
+
+  const scored: { gx: number; gy: number; score: number }[] = [];
+  for (let gy = 0; gy < n; gy++) {
+    for (let gx = 0; gx < n; gx++) {
+      if (isInCenterReserve(gx, gy, cx, cy)) continue;
+      if (grid[gy][gx] === 'A' || grid[gy][gx] === 'S' || grid[gy][gx] === 'B') continue;
+      const dSide = distFromSide(gx, gy, preferredSide, n);
+      const sideBonus = Math.max(0, 3.5 - dSide) * 0.14;
+      const noise = fbmNoise2D(seed, gx, gy, 3.0, salt);
+      let groveBoost = 0;
+      for (const g of groves) {
+        const d = Math.hypot(gx - g.x, gy - g.y);
+        if (d < 3.6) groveBoost = Math.max(groveBoost, (3.6 - d) * 0.21);
+      }
+      scored.push({ gx, gy, score: noise + sideBonus + groveBoost });
+    }
+  }
+  scored.sort((a, b) => b.score - a.score || a.gy - b.gy || a.gx - b.gx);
+
+  let placed = 0;
+  for (const item of scored) {
+    if (placed >= targetCount) break;
+    if (grid[item.gy][item.gx] !== 'H') {
+      grid[item.gy][item.gx] = 'H';
+      placed++;
+    }
+  }
+}
+
 function applyCenterPendopoClearing(grid: VillageTileType[][], cx: number, cy: number): void {
-  for (let dy = -1; dy <= 1; dy++) {
-    for (let dx = -1; dx <= 1; dx++) {
+  const n = grid.length;
+  for (let dy = -1; dy <= 2; dy++) {
+    for (let dx = -1; dx <= 2; dx++) {
       const gx = cx + dx;
       const gy = cy + dy;
-      if (gx >= 0 && gy >= 0 && gx < VILLAGE_GRID_SIZE && gy < VILLAGE_GRID_SIZE) {
+      if (gx >= 0 && gy >= 0 && gx < n && gy < n) {
         grid[gy][gx] = 'P';
       }
     }
   }
 }
 
-function ensureMinBuildableTiles(grid: VillageTileType[][], minCount: number): void {
-  let buildable = countTiles(grid, ['P', 'T']);
-  if (buildable >= minCount) return;
+function ensureMinBuildableTiles(
+  grid: VillageTileType[][],
+  minTotalBuildable: number,
+  minGeneralLand = 80,
+  protectedTiles?: ReadonlySet<string>,
+): void {
+  const n = grid.length;
+  const center = (n - 1) / 2;
 
-  const candidates: { gx: number; gy: number; priority: number; dist: number }[] = [];
-  for (let gy = 0; gy < VILLAGE_GRID_SIZE; gy++) {
-    for (let gx = 0; gx < VILLAGE_GRID_SIZE; gx++) {
-      const t = grid[gy][gx];
-      if (t === 'P' || t === 'T') continue;
-      const priority = t === 'H' ? 0 : t === 'S' ? 1 : 2;
-      const dist = Math.hypot(gx - 6.5, gy - 6.5);
-      candidates.push({ gx, gy, priority, dist });
-    }
-  }
-  candidates.sort((a, b) => a.priority - b.priority || a.dist - b.dist || a.gy - b.gy || a.gx - b.gx);
-
-  for (const c of candidates) {
-    if (buildable >= minCount) break;
-    grid[c.gy][c.gx] = 'P';
-    buildable++;
-  }
-}
-
-function generateClassicVariant(seed: number): VillageTileType[][] {
-  const n = VILLAGE_GRID_SIZE;
-  const flipX = (seed & 1) !== 0;
-  const flipY = (seed & 2) !== 0;
-  const transpose = (seed & 4) !== 0;
-  const grid: VillageTileType[][] = Array.from({ length: n }, () => Array<VillageTileType>(n).fill('P'));
-
-  for (let gy = 0; gy < n; gy++) {
-    for (let gx = 0; gx < n; gx++) {
-      let sx = flipX ? n - 1 - gx : gx;
-      let sy = flipY ? n - 1 - gy : gy;
-      if (transpose) {
-        const tmp = sx;
-        sx = sy;
-        sy = tmp;
+  let totalBuildable = countTiles(grid, ['P', 'L', 'T']);
+  if (totalBuildable < minTotalBuildable) {
+    const candidates: { gx: number; gy: number; priority: number; dist: number }[] = [];
+    for (let gy = 0; gy < n; gy++) {
+      for (let gx = 0; gx < n; gx++) {
+        if (protectedTiles?.has(`${gx},${gy}`)) continue;
+        const t = grid[gy][gx];
+        if (t === 'P' || t === 'L' || t === 'T') continue;
+        const priority = t === 'H' ? 0 : t === 'B' ? 1 : t === 'S' ? 2 : 3;
+        const dist = Math.hypot(gx - center, gy - center);
+        candidates.push({ gx, gy, priority, dist });
       }
-      grid[gy][gx] = VILLAGE_TILE_ROWS[sy][sx] as VillageTileType;
+    }
+    candidates.sort((a, b) => a.priority - b.priority || a.dist - b.dist || a.gy - b.gy || a.gx - b.gx);
+    for (const c of candidates) {
+      if (totalBuildable >= minTotalBuildable) break;
+      grid[c.gy][c.gx] = 'P';
+      totalBuildable++;
     }
   }
-  return grid;
+
+  let generalLand = countTiles(grid, ['P', 'L']);
+  if (generalLand < minGeneralLand) {
+    const candidates: { gx: number; gy: number; priority: number; dist: number }[] = [];
+    for (let gy = 0; gy < n; gy++) {
+      for (let gx = 0; gx < n; gx++) {
+        if (protectedTiles?.has(`${gx},${gy}`)) continue;
+        const t = grid[gy][gx];
+        if (t === 'P' || t === 'L') continue;
+        const priority = t === 'T' ? 0 : t === 'H' ? 1 : t === 'B' ? 2 : t === 'S' ? 3 : 4;
+        const dist = Math.hypot(gx - center, gy - center);
+        candidates.push({ gx, gy, priority, dist });
+      }
+    }
+    candidates.sort((a, b) => a.priority - b.priority || a.dist - b.dist || a.gy - b.gy || a.gx - b.gx);
+    for (const c of candidates) {
+      if (generalLand >= minGeneralLand) break;
+      grid[c.gy][c.gx] = 'P';
+      generalLand++;
+    }
+  }
 }
 
 /**
- * Generates a deterministic 14x14 village terrain layout tailored to a world node's
- * geography (terrain, riverside, coastal, mountainPass) seeded purely from `node.id`.
+ * Generates a deterministic 18x18 (324-tile) village terrain layout tailored to a world node's
+ * geography (terrain, riverside, coastal, mountainPass, type) seeded from `node.id`.
+ *
+ * Rich terrain mix per node:
+ * - Padang desa (P), Ladang subur (L), Sawah terasering (T), Hutan rimba (H),
+ *   Sungai & air (A), Bukit & dataran tinggi (B), Pasir pesisir (S).
  *
  * Guarantees for every node:
- * - Exactly 14 rows of 14 valid tile chars (P/H/A/T/S)
- * - At least 55 buildable tiles (P or T)
+ * - Exactly 18 rows of 18 valid tile chars
+ * - At least MIN_BUILDABLE_TILES (115) buildable tiles (P/L/T) and >= 80 general land (P/L)
  * - Single 4-connected land component (water A never splits land without a detour)
- * - A central cluster of P tiles around the middle for initial Pendopo placement
+ * - A central 4x4 clearing of P tiles around the middle for Balai Agung & starter core
  */
 export function generateVillageTileRows(node: VillageGeneratorNode): string[] {
   const n = VILLAGE_GRID_SIZE;
   const totalCells = n * n;
-  const seed = hashStringSeed(node.id);
+  const seed = hashStringSeed(
+    `${node.id}::${node.terrain}::${node.riverside ? 1 : 0}${node.coastal ? 1 : 0}${node.mountainPass ? 1 : 0}::${node.type ?? ''}`,
+  );
   const rng = createSeededRng(seed);
 
-  // Pick a deterministic central anchor near the middle of the 14x14 grid (5..7)
-  const cx = 5 + Math.floor(rng() * 3);
-  const cy = 5 + Math.floor(rng() * 3);
+  // Deterministic central anchor near the middle of the 18x18 grid (7..9)
+  const cx = 7 + Math.floor(rng() * 3);
+  const cy = 7 + Math.floor(rng() * 3);
 
   const grid: VillageTileType[][] = Array.from({ length: n }, () =>
     Array<VillageTileType>(n).fill('P'),
   );
 
   const primarySide = Math.floor(rng() * 4);
+  const secondarySide = (primarySide + 1 + Math.floor(rng() * 2)) & 3;
+  const hillSide = (primarySide + 2) & 3;
   const terrain = node.terrain;
+  const nodeType = node.type;
+
+  const extraHill = nodeType === 'tambang' ? 0.06 : 0;
+  const extraForest = nodeType === 'hutan' ? 0.06 : 0;
+  const extraFarm = nodeType === 'lumbung' ? 0.06 : 0;
 
   if (terrain === 'pesisir') {
-    // Sea water along one chosen side, wide sandy beach along the shore, meadow inland, light forest opposite
     const seaSide = primarySide;
     const oppSide = (seaSide + 2) & 3;
     for (let gy = 0; gy < n; gy++) {
       for (let gx = 0; gx < n; gx++) {
-        const d = distFromSide(gx, gy, seaSide);
-        const wave = smoothNoise2D(seed, gx, gy, 3.2, 101);
-        const seaDepth = 1.9 + wave * 1.45;
-        const sandDepth = seaDepth + 1.35 + smoothNoise2D(seed, gx, gy, 2.8, 102) * 1.15;
+        const d = distFromSide(gx, gy, seaSide, n);
+        const wave = fbmNoise2D(seed, gx, gy, 3.8, 101);
+        const seaDepth = 2.0 + wave * 1.75;
+        const sandDepth = seaDepth + 1.55 + fbmNoise2D(seed, gx, gy, 3.2, 102) * 1.35;
         if (d < seaDepth) {
           grid[gy][gx] = 'A';
         } else if (d < sandDepth) {
           grid[gy][gx] = 'S';
         } else {
-          const dOpp = distFromSide(gx, gy, oppSide);
-          if (dOpp <= 2 && smoothNoise2D(seed, gx, gy, 2.5, 103) > 0.56) {
-            grid[gy][gx] = 'H';
-          } else {
-            grid[gy][gx] = 'P';
-          }
+          grid[gy][gx] = 'P';
         }
       }
     }
 
-    if (node.riverside) {
+    // Coastal hills & upland headland + forest grove opposite the bay
+    paintHillCluster(
+      grid,
+      seed,
+      rng,
+      cx,
+      cy,
+      Math.round(totalCells * (0.06 + extraHill + rng() * 0.05)),
+      oppSide,
+      115,
+    );
+    paintForestGroves(
+      grid,
+      seed,
+      rng,
+      cx,
+      cy,
+      Math.round(totalCells * (0.09 + extraForest + rng() * 0.05)),
+      (seaSide + 1) & 3,
+      121,
+    );
+
+    if (node.riverside || rng() < 0.58) {
       const riverSide = (seaSide + (rng() < 0.5 ? 1 : 3)) & 3;
       carveRiver(grid, seed, rng, cx, cy, {
         addThinSand: true,
+        addFertileBanks: true,
         preferredSide: riverSide,
         bendIntoSide: seaSide,
+        shortStream: !node.riverside,
       });
     }
+
+    // Inland ladang & sawah patches
+    paintLadangPatches(
+      grid,
+      seed,
+      rng,
+      cx,
+      cy,
+      Math.round(totalCells * (0.11 + extraFarm + rng() * 0.06)),
+      131,
+    );
   } else if (terrain === 'hutan_hujan') {
-    // Dominant forest 40-55% including interior pockets, small meadow clearings, A only if riverside, S only if coastal
-    const pocketCount = 3 + Math.floor(rng() * 2);
+    // Dominant lush rainforest (34-44%) with organic clearings, ladang, rocky hill ridge & stream
+    const pocketCount = 3 + Math.floor(rng() * 3);
     const pockets: { x: number; y: number }[] = [];
     for (let i = 0; i < pocketCount; i++) {
       const px = 2 + Math.floor(rng() * (n - 4));
       const py = 2 + Math.floor(rng() * (n - 4));
-      if (Math.hypot(px - cx, py - cy) >= 2.5) {
+      if (Math.hypot(px - cx, py - cy) >= 3.2) {
         pockets.push({ x: px, y: py });
       }
     }
-    const clearingCount = 2 + Math.floor(rng() * 2);
+    const clearingCount = 3 + Math.floor(rng() * 2);
     const clearings: { x: number; y: number }[] = [{ x: cx, y: cy }];
     for (let i = 0; i < clearingCount; i++) {
       clearings.push({
@@ -859,23 +1276,23 @@ export function generateVillageTileRows(node: VillageGeneratorNode): string[] {
       });
     }
 
-    const targetForest = Math.round(totalCells * (0.44 + rng() * 0.08)); // 44% - 52%
+    const targetForest = Math.round(totalCells * (0.35 + extraForest + rng() * 0.08));
     const scored: { gx: number; gy: number; score: number }[] = [];
     for (let gy = 0; gy < n; gy++) {
       for (let gx = 0; gx < n; gx++) {
         if (isInCenterReserve(gx, gy, cx, cy)) continue;
         const edgeDist = Math.min(gx, gy, n - 1 - gx, n - 1 - gy);
-        const edgeBonus = Math.max(0, 2.5 - edgeDist) * 0.16;
-        const noise = smoothNoise2D(seed, gx, gy, 2.6, 201);
+        const edgeBonus = Math.max(0, 3.0 - edgeDist) * 0.14;
+        const noise = fbmNoise2D(seed, gx, gy, 3.1, 201);
         let pocketBonus = 0;
         for (const p of pockets) {
           const d = Math.hypot(gx - p.x, gy - p.y);
-          if (d < 3.0) pocketBonus = Math.max(pocketBonus, (3.0 - d) * 0.22);
+          if (d < 3.6) pocketBonus = Math.max(pocketBonus, (3.6 - d) * 0.2);
         }
         let clearingPenalty = 0;
         for (const cl of clearings) {
           const d = Math.hypot(gx - cl.x, gy - cl.y);
-          if (d < 2.6) clearingPenalty = Math.max(clearingPenalty, (2.6 - d) * 0.28);
+          if (d < 3.0) clearingPenalty = Math.max(clearingPenalty, (3.0 - d) * 0.26);
         }
         scored.push({
           gx,
@@ -889,163 +1306,207 @@ export function generateVillageTileRows(node: VillageGeneratorNode): string[] {
       grid[scored[i].gy][scored[i].gx] = 'H';
     }
 
-    // Occasional very small terrace patch (0-5 tiles) at clearing edge
-    if (rng() < 0.45) {
-      const tx = cx + (rng() < 0.5 ? -2 : 2);
-      const ty = cy + (rng() < 0.5 ? -2 : 2);
-      for (let dy = 0; dy <= 1; dy++) {
-        for (let dx = 0; dx <= 1; dx++) {
-          const gx = Math.max(1, Math.min(n - 2, tx + dx));
-          const gy = Math.max(1, Math.min(n - 2, ty + dy));
-          if (!isInCenterReserve(gx, gy, cx, cy) && grid[gy][gx] === 'P') {
-            grid[gy][gx] = 'T';
-          }
-        }
-      }
-    }
+    // Forest hill ridge / rocky escarpment (6-11%)
+    paintHillCluster(
+      grid,
+      seed,
+      rng,
+      cx,
+      cy,
+      Math.round(totalCells * (0.06 + extraHill + rng() * 0.05)),
+      hillSide,
+      219,
+    );
 
-    if (node.riverside) {
-      // Rainforest: S only when coastal
-      carveRiver(grid, seed, rng, cx, cy, { addThinSand: false });
+    if (node.riverside || rng() < 0.62) {
+      carveRiver(grid, seed, rng, cx, cy, {
+        addThinSand: false,
+        addFertileBanks: true,
+        shortStream: !node.riverside,
+      });
     }
     if (node.coastal) {
       applyThinCoastSand(grid, seed, primarySide, cx, cy);
     }
 
-    // Keep H within 40-55% if river/coast overwrote forest edge
-    let hCount = countTiles(grid, ['H']);
-    const minForest = Math.ceil(totalCells * 0.4);
-    if (hCount < minForest) {
-      for (const item of scored) {
-        if (hCount >= minForest) break;
-        if (grid[item.gy][item.gx] === 'P' && countTiles(grid, ['P', 'T']) > 62) {
-          grid[item.gy][item.gx] = 'H';
-          hCount++;
+    // Ladang tepi hutan & small sawah clearing patches
+    paintLadangPatches(
+      grid,
+      seed,
+      rng,
+      cx,
+      cy,
+      Math.round(totalCells * (0.1 + extraFarm + rng() * 0.05)),
+      227,
+    );
+    if (countTiles(grid, ['T']) < 8) {
+      const tx = cx + (rng() < 0.5 ? -3 : 3);
+      const ty = cy + (rng() < 0.5 ? -3 : 3);
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const gx = Math.max(1, Math.min(n - 2, tx + dx));
+          const gy = Math.max(1, Math.min(n - 2, ty + dy));
+          if (!isInCenterReserve(gx, gy, cx, cy) && (grid[gy][gx] === 'P' || grid[gy][gx] === 'L')) {
+            grid[gy][gx] = 'T';
+          }
         }
       }
     }
   } else if (terrain === 'savana') {
-    // Very open dry meadow P, max ~8% small H clumps, no T, 0-3 tile waterhole (or river if riverside), S only if coastal
-    const maxForest = Math.floor(totalCells * 0.08); // 15 tiles max
-    const clumpCount = 2 + Math.floor(rng() * 3); // 2-4 small clumps
-    let placedH = 0;
-    for (let i = 0; i < clumpCount && placedH < maxForest; i++) {
-      const bx = 1 + Math.floor(rng() * (n - 2));
-      const by = 1 + Math.floor(rng() * (n - 2));
-      if (isInCenterReserve(bx, by, cx, cy)) continue;
-      const clumpSize = 2 + Math.floor(rng() * 3); // 2-4 tiles
-      const offsets: readonly [number, number][] = [
-        [0, 0],
-        [1, 0],
-        [0, 1],
-        [-1, 0],
-        [0, -1],
-      ];
-      for (let k = 0; k < clumpSize && placedH < maxForest; k++) {
-        const [ox, oy] = offsets[(k + i) % offsets.length];
-        const gx = bx + ox;
-        const gy = by + oy;
-        if (
-          gx >= 0 &&
-          gy >= 0 &&
-          gx < n &&
-          gy < n &&
-          !isInCenterReserve(gx, gy, cx, cy) &&
-          grid[gy][gx] === 'P'
-        ) {
-          grid[gy][gx] = 'H';
-          placedH++;
-        }
-      }
-    }
+    // Open savanna plains (P) & dry ladang (L), rocky mesas/bukit (B), light forest clumps (H), oasis/river (A)
+    paintHillCluster(
+      grid,
+      seed,
+      rng,
+      cx,
+      cy,
+      Math.round(totalCells * (0.11 + extraHill + rng() * 0.06)),
+      hillSide,
+      311,
+    );
+
+    paintForestGroves(
+      grid,
+      seed,
+      rng,
+      cx,
+      cy,
+      Math.round(totalCells * (0.07 + extraForest + rng() * 0.05)),
+      secondarySide,
+      317,
+    );
 
     if (node.riverside) {
-      carveRiver(grid, seed, rng, cx, cy, { addThinSand: false });
-    } else if (rng() < 0.78) {
-      // Small 1-3 tile savanna watering hole
-      const poolSize = 1 + Math.floor(rng() * 3);
-      let wx = rng() < 0.5 ? 2 + Math.floor(rng() * 3) : n - 3 - Math.floor(rng() * 3);
-      let wy = rng() < 0.5 ? 2 + Math.floor(rng() * 3) : n - 3 - Math.floor(rng() * 3);
+      carveRiver(grid, seed, rng, cx, cy, {
+        addThinSand: false,
+        addFertileBanks: true,
+      });
+    } else {
+      // Savanna oasis / spring stream (3-7 tiles) with fertile sawah/ladang rim
+      const poolSize = 3 + Math.floor(rng() * 4);
+      let wx = rng() < 0.5 ? 3 + Math.floor(rng() * 3) : n - 4 - Math.floor(rng() * 3);
+      let wy = rng() < 0.5 ? 3 + Math.floor(rng() * 3) : n - 4 - Math.floor(rng() * 3);
       if (isInCenterReserve(wx, wy, cx, cy)) {
-        wx = 2;
-        wy = 11;
+        wx = 3;
+        wy = n - 4;
       }
       const poolOffsets: readonly [number, number][] = [
         [0, 0],
         [1, 0],
         [0, 1],
+        [1, 1],
+        [-1, 0],
+        [0, -1],
       ];
-      for (let i = 0; i < poolSize; i++) {
+      for (let i = 0; i < Math.min(poolSize, poolOffsets.length); i++) {
         const gx = wx + poolOffsets[i][0];
         const gy = wy + poolOffsets[i][1];
         if (gx >= 0 && gy >= 0 && gx < n && gy < n && !isInCenterReserve(gx, gy, cx, cy)) {
           grid[gy][gx] = 'A';
         }
       }
+      // Small sawah oasis rim
+      for (let dy = -2; dy <= 2; dy++) {
+        for (let dx = -2; dx <= 2; dx++) {
+          const gx = wx + dx;
+          const gy = wy + dy;
+          if (
+            gx >= 0 &&
+            gy >= 0 &&
+            gx < n &&
+            gy < n &&
+            grid[gy][gx] === 'P' &&
+            !isInCenterReserve(gx, gy, cx, cy) &&
+            hash2D(seed, gx, gy, 329) < 0.45
+          ) {
+            grid[gy][gx] = 'T';
+          }
+        }
+      }
     }
+
+    paintLadangPatches(
+      grid,
+      seed,
+      rng,
+      cx,
+      cy,
+      Math.round(totalCells * (0.17 + extraFarm + rng() * 0.07)),
+      337,
+    );
 
     if (node.coastal) {
       applyThinCoastSand(grid, seed, primarySide, cx, cy);
     }
   } else if (terrain === 'pegunungan' || node.mountainPass) {
-    // Terraced slopes T on two opposing sides, H along upper ridge, P central valley, small A only if riverside, no S
-    const valleyHalfWidth = node.mountainPass ? 2.6 : 2.15;
-    const valleySlope = (rng() - 0.5) * 0.28;
+    // Dramatic highland ridges (B), mountain forests (H), terraced slopes (T) & ladang (L), central valley (P)
+    const valleyHalfWidth = node.mountainPass ? 3.2 : 2.65;
+    const valleySlope = (rng() - 0.5) * 0.3;
     const valleyWavePhase = rng() * Math.PI * 2;
-    const leftExtra = rng() < 0.5 ? 0.35 : -0.35;
+    const rotateAxis = rng() < 0.4;
 
     for (let gy = 0; gy < n; gy++) {
-      const valleyCenter =
-        cx +
-        (gy - cy) * valleySlope +
-        Math.sin(gy * 0.45 + valleyWavePhase) * 0.85;
       for (let gx = 0; gx < n; gx++) {
-        const dx = gx - valleyCenter;
-        const localWidth =
-          valleyHalfWidth +
-          (dx < 0 ? leftExtra : -leftExtra) +
-          (smoothNoise2D(seed, gx, gy, 2.8, 401) - 0.5) * 0.9;
+        const along = rotateAxis ? gx : gy;
+        const across = rotateAxis ? gy : gx;
+        const cAlong = rotateAxis ? cx : cy;
+        const cAcross = rotateAxis ? cy : cx;
 
-        const isUpperRidge = gy <= 1 || (gy === 2 && smoothNoise2D(seed, gx, gy, 2.4, 402) > 0.44);
+        const valleyCenter =
+          cAcross +
+          (along - cAlong) * valleySlope +
+          Math.sin(along * 0.36 + valleyWavePhase) * 1.15;
+        const distValley = Math.abs(across - valleyCenter);
+        const ridgeNoise = fbmNoise2D(seed, gx, gy, 3.0, 401);
+        const localWidth = valleyHalfWidth + (ridgeNoise - 0.5) * 1.25;
+
+        const isUpperRidge = along <= 1 || (along === 2 && ridgeNoise > 0.46);
 
         if (isUpperRidge) {
-          // For mountainPass, keep a passable valley opening straight through the upper ridge
-          if (node.mountainPass && Math.abs(dx) <= 1.65) {
+          if (node.mountainPass && distValley <= 2.0) {
             grid[gy][gx] = 'P';
           } else {
-            grid[gy][gx] = 'H';
+            grid[gy][gx] = ridgeNoise > 0.42 ? 'B' : 'H';
           }
-        } else if (Math.abs(dx) <= localWidth) {
-          grid[gy][gx] = 'P';
+        } else if (distValley <= localWidth) {
+          grid[gy][gx] = ridgeNoise > 0.68 ? 'L' : 'P';
+        } else if (distValley <= localWidth + 2.3) {
+          grid[gy][gx] = ridgeNoise > 0.36 ? 'T' : 'L';
         } else {
-          grid[gy][gx] = 'T';
+          grid[gy][gx] = ridgeNoise > 0.38 ? 'B' : 'H';
         }
       }
     }
 
-    if (node.riverside) {
+    if (node.riverside || rng() < 0.55) {
       carveRiver(grid, seed, rng, cx, cy, {
         addThinSand: false,
-        shortStream: true,
+        addFertileBanks: true,
+        shortStream: !node.riverside,
       });
     }
+    if (node.coastal) {
+      applyThinCoastSand(grid, seed, primarySide, cx, cy);
+    }
   } else if (terrain === 'rawa') {
-    // Scattered water pockets & marsh channels (25-40% A), mangrove H on edges, connected P dry islands, no T, S only thin if coastal
+    // Marsh waterways (20-30% A), mangrove forest fringes (H), dry padang/ladang/sawah islands, dry hillocks (B)
     for (let gy = 0; gy < n; gy++) {
       for (let gx = 0; gx < n; gx++) {
         const edgeDist = Math.min(gx, gy, n - 1 - gx, n - 1 - gy);
-        const mangroveNoise = smoothNoise2D(seed, gx, gy, 2.5, 501);
-        if (edgeDist === 0 && mangroveNoise > 0.25) {
+        const mangroveNoise = fbmNoise2D(seed, gx, gy, 2.8, 501);
+        if (edgeDist === 0 && mangroveNoise > 0.24) {
           grid[gy][gx] = 'H';
-        } else if (edgeDist === 1 && mangroveNoise > 0.62) {
+        } else if (edgeDist === 1 && mangroveNoise > 0.54) {
+          grid[gy][gx] = 'H';
+        } else if (edgeDist === 2 && mangroveNoise > 0.72) {
           grid[gy][gx] = 'H';
         }
       }
     }
 
-    const targetWater = Math.round(totalCells * (0.29 + rng() * 0.08)); // 29% - 37%
+    const targetWater = Math.round(totalCells * (0.23 + rng() * 0.07));
     const waterCandidates: { gx: number; gy: number; score: number }[] = [];
-    const pocketCount = 4 + Math.floor(rng() * 3);
+    const pocketCount = 5 + Math.floor(rng() * 3);
     const pockets: { x: number; y: number }[] = [];
     for (let i = 0; i < pocketCount; i++) {
       const px = 1 + Math.floor(rng() * (n - 2));
@@ -1058,18 +1519,17 @@ export function generateVillageTileRows(node: VillageGeneratorNode): string[] {
     for (let gy = 0; gy < n; gy++) {
       for (let gx = 0; gx < n; gx++) {
         if (isInCenterReserve(gx, gy, cx, cy)) continue;
-        // Keep central spokes partly clear to encourage connected dry islands
         const onSpoke =
-          (Math.abs(gx - cx) <= 1 && Math.abs(gy - cy) <= 3) ||
-          (Math.abs(gy - cy) <= 1 && Math.abs(gx - cx) <= 3);
-        const noise = smoothNoise2D(seed, gx, gy, 2.2, 502);
+          (Math.abs(gx - cx) <= 1 && Math.abs(gy - cy) <= 4) ||
+          (Math.abs(gy - cy) <= 1 && Math.abs(gx - cx) <= 4);
+        const noise = fbmNoise2D(seed, gx, gy, 2.6, 502);
         let pocketBoost = 0;
         for (const p of pockets) {
           const d = Math.hypot(gx - p.x, gy - p.y);
-          if (d < 2.8) pocketBoost = Math.max(pocketBoost, (2.8 - d) * 0.26);
+          if (d < 3.2) pocketBoost = Math.max(pocketBoost, (3.2 - d) * 0.24);
         }
-        const edgePenalty = grid[gy][gx] === 'H' ? 0.35 : 0;
-        const spokePenalty = onSpoke ? 0.28 : 0;
+        const edgePenalty = grid[gy][gx] === 'H' ? 0.32 : 0;
+        const spokePenalty = onSpoke ? 0.3 : 0;
         waterCandidates.push({
           gx,
           gy,
@@ -1078,128 +1538,392 @@ export function generateVillageTileRows(node: VillageGeneratorNode): string[] {
       }
     }
     waterCandidates.sort((a, b) => b.score - a.score || a.gy - b.gy || a.gx - b.gx);
-
     for (let i = 0; i < Math.min(targetWater, waterCandidates.length); i++) {
-      const c = waterCandidates[i];
-      grid[c.gy][c.gx] = 'A';
+      grid[waterCandidates[i].gy][waterCandidates[i].gx] = 'A';
     }
 
     if (node.riverside) {
-      carveRiver(grid, seed, rng, cx, cy, { addThinSand: false, shortStream: true });
+      carveRiver(grid, seed, rng, cx, cy, {
+        addThinSand: false,
+        addFertileBanks: true,
+        shortStream: true,
+      });
     }
     if (node.coastal) {
       applyThinCoastSand(grid, seed, primarySide, cx, cy);
     }
 
-    // Re-connect dry islands and then top up A safely if needed to stay within 25-40%
+    // Dry elevated hillocks (B) + tidal ladang (L) & sawah (T)
+    paintHillCluster(
+      grid,
+      seed,
+      rng,
+      cx,
+      cy,
+      Math.round(totalCells * (0.04 + extraHill + rng() * 0.04)),
+      hillSide,
+      519,
+    );
+    paintLadangPatches(
+      grid,
+      seed,
+      rng,
+      cx,
+      cy,
+      Math.round(totalCells * (0.1 + extraFarm + rng() * 0.05)),
+      523,
+    );
+
     applyCenterPendopoClearing(grid, cx, cy);
     ensureLandConnectivity(grid, 'P');
-
-    const minSwampWater = Math.ceil(totalCells * 0.25); // 49 tiles
-    const maxSwampWater = Math.floor(totalCells * 0.4); // 78 tiles
-    let waterNow = countTiles(grid, ['A']);
-
-    if (waterNow > maxSwampWater) {
-      // Trim excess water farthest from pockets (preferring tiles near center) back to P
-      for (let i = waterCandidates.length - 1; i >= 0 && waterNow > maxSwampWater; i--) {
-        const c = waterCandidates[i];
-        if (grid[c.gy][c.gx] === 'A') {
-          grid[c.gy][c.gx] = 'P';
-          waterNow--;
-        }
-      }
-    } else if (waterNow < minSwampWater) {
-      for (const c of waterCandidates) {
-        if (waterNow >= minSwampWater) break;
-        if (grid[c.gy][c.gx] === 'A' || isInCenterReserve(c.gx, c.gy, cx, cy)) continue;
-        if (countTiles(grid, ['P', 'T']) <= 62 && grid[c.gy][c.gx] === 'P') continue;
-        const prev = grid[c.gy][c.gx];
-        grid[c.gy][c.gx] = 'A';
-        if (getLandComponents(grid).length > 1) {
-          grid[c.gy][c.gx] = prev;
-        } else {
-          waterNow++;
-        }
-      }
-    }
-  } else if (terrain === 'sawah') {
-    // Terraces T dominant (>=40%), sufficient P, H along edges, A follows riverside, S follows coastal
+  } else {
+    // 'sawah' (and default fertile heartland): rich mix of Sawah (T), Ladang (L), Hutan (H), Bukit (B), & Sungai (A)
     const forestSideA = primarySide;
     const forestSideB = (primarySide + 1) & 3;
     for (let gy = 0; gy < n; gy++) {
       for (let gx = 0; gx < n; gx++) {
         if (isInCenterReserve(gx, gy, cx, cy)) continue;
-        const dA = distFromSide(gx, gy, forestSideA);
-        const dB = distFromSide(gx, gy, forestSideB);
-        const nVal = smoothNoise2D(seed, gx, gy, 2.8, 601);
-        if ((dA === 0 && nVal > 0.28) || (dA === 1 && nVal > 0.68) || (dB === 0 && nVal > 0.52)) {
+        const dA = distFromSide(gx, gy, forestSideA, n);
+        const dB = distFromSide(gx, gy, forestSideB, n);
+        const nVal = fbmNoise2D(seed, gx, gy, 3.1, 601);
+        if ((dA <= 1 && nVal > 0.34) || (dA === 2 && nVal > 0.68) || (dB === 0 && nVal > 0.48)) {
           grid[gy][gx] = 'H';
         }
       }
     }
 
-    const targetTerrace = Math.round(totalCells * (0.43 + rng() * 0.08)); // 43% - 51%
+    // Low rolling highland hill (B) on a far flank (5-10%)
+    paintHillCluster(
+      grid,
+      seed,
+      rng,
+      cx,
+      cy,
+      Math.round(totalCells * (0.06 + extraHill + rng() * 0.05)),
+      hillSide,
+      613,
+    );
+
+    // Broad terraced Sawah bands (25-34%) + Ladang clearings (15-22%)
+    const targetTerrace = Math.round(totalCells * (0.26 + extraFarm + rng() * 0.07));
     const terraceCandidates: { gx: number; gy: number; score: number }[] = [];
     for (let gy = 0; gy < n; gy++) {
       for (let gx = 0; gx < n; gx++) {
-        if (isInCenterReserve(gx, gy, cx, cy) || grid[gy][gx] === 'H') continue;
-        const distCenter = Math.hypot(gx - cx, gy - cy);
-        // Prefer broad coherent terrace bands around the central meadow
-        const noise = smoothNoise2D(seed, gx, gy, 3.4, 602);
-        const ringBonus = distCenter >= 2.2 ? 0.35 : -0.45;
+        if (isInCenterReserve(gx, gy, cx, cy) || grid[gy][gx] === 'H' || grid[gy][gx] === 'B') continue;
+        const distCenter = Math.hypot(gx - (cx + 0.5), gy - (cy + 0.5));
+        const noise = fbmNoise2D(seed, gx, gy, 3.8, 602);
+        const ringBonus = distCenter >= 2.8 ? 0.34 : -0.45;
         terraceCandidates.push({ gx, gy, score: noise + ringBonus });
       }
     }
     terraceCandidates.sort((a, b) => b.score - a.score || a.gy - b.gy || a.gx - b.gx);
     for (let i = 0; i < Math.min(targetTerrace, terraceCandidates.length); i++) {
-      const c = terraceCandidates[i];
-      grid[c.gy][c.gx] = 'T';
+      grid[terraceCandidates[i].gy][terraceCandidates[i].gx] = 'T';
     }
 
-    if (node.riverside) {
-      carveRiver(grid, seed, rng, cx, cy, { addThinSand: false });
+    if (node.riverside || rng() < 0.72) {
+      carveRiver(grid, seed, rng, cx, cy, {
+        addThinSand: false,
+        addFertileBanks: true,
+        shortStream: !node.riverside,
+      });
     }
     if (node.coastal) {
       const coastSide = (forestSideA + 2) & 3;
       applyThinCoastSand(grid, seed, coastSide, cx, cy);
     }
 
-    // Ensure T remains >= 40% even if river/coast carved through terraces
-    let tCount = countTiles(grid, ['T']);
-    const minTerrace = Math.ceil(totalCells * 0.4); // 79 tiles
-    if (tCount < minTerrace) {
-      for (const c of terraceCandidates) {
-        if (tCount >= minTerrace) break;
-        if (grid[c.gy][c.gx] === 'P' && !isInCenterReserve(c.gx, c.gy, cx, cy)) {
-          grid[c.gy][c.gx] = 'T';
-          tCount++;
-        }
-      }
-    }
-  } else {
-    // Fallback for any unrecognized terrain category: deterministically transformed classic layout
-    const variant = generateClassicVariant(seed);
-    for (let gy = 0; gy < n; gy++) {
-      for (let gx = 0; gx < n; gx++) {
-        grid[gy][gx] = variant[gy][gx];
-      }
-    }
-    if (node.riverside && countTiles(grid, ['A']) === 0) {
-      carveRiver(grid, seed, rng, cx, cy, { addThinSand: !node.coastal });
-    }
-    if (node.coastal && countTiles(grid, ['S']) === 0) {
-      applyThinCoastSand(grid, seed, primarySide, cx, cy);
-    }
+    paintLadangPatches(
+      grid,
+      seed,
+      rng,
+      cx,
+      cy,
+      Math.round(totalCells * (0.15 + rng() * 0.06)),
+      629,
+    );
+  }
+
+  // Ensure every node gets at least minimal variance of hills (B), forest (H), and ladang/sawah (L/T)
+  if (countTiles(grid, ['B']) < 6) {
+    paintHillCluster(grid, seed, rng, cx, cy, 8, hillSide, 701);
+  }
+  if (countTiles(grid, ['H']) < 8) {
+    paintForestGroves(grid, seed, rng, cx, cy, 10, secondarySide, 709);
+  }
+  if (countTiles(grid, ['L']) < 8) {
+    paintLadangPatches(grid, seed, rng, cx, cy, 12, 719);
   }
 
   // Final hard guarantees for EVERY generated node:
-  // 1. Reasonable central cluster of P tiles for initial Pendopo placement
   applyCenterPendopoClearing(grid, cx, cy);
-  // 2. Water A never splits the grid into disconnected land masses
   ensureLandConnectivity(grid, 'P');
-  // 3. At least 55 buildable tiles (P or T)
-  ensureMinBuildableTiles(grid, 55);
+  ensureMinBuildableTiles(grid, MIN_BUILDABLE_TILES, 82);
 
   return grid.map((row) => row.join(''));
+}
+
+/**
+ * Migrates a legacy smaller tileRows grid (e.g. 14x14) into the enlarged 18x18 grid.
+ * Preserves the entire old interior verbatim centered at (offset, offset) so all existing
+ * buildings keep 100% valid terrain footprints and waterfront adjacency, while filling the
+ * new outer border ring with deterministic node terrain.
+ */
+export function expandLegacyTileRows(
+  oldRows: readonly string[],
+  node?: VillageGeneratorNode,
+): { tileRows: string[]; offset: number } {
+  const oldH = oldRows.length;
+  const oldW = oldRows[0]?.length ?? 0;
+  if (oldH === VILLAGE_GRID_SIZE && oldW === VILLAGE_GRID_SIZE) {
+    return { tileRows: [...oldRows], offset: 0 };
+  }
+
+  const offset = Math.max(0, Math.floor((VILLAGE_GRID_SIZE - oldH) / 2));
+  const bgRows = node ? generateVillageTileRows(node) : [...VILLAGE_TILE_ROWS];
+  const grid: VillageTileType[][] = bgRows.map((row) =>
+    row.split('').map((ch) => (VALID_TILE_CHARS.has(ch) ? (ch as VillageTileType) : 'P')),
+  );
+
+  const innerProtected = new Set<string>();
+  for (let y = 0; y < oldH; y++) {
+    const row = oldRows[y] ?? '';
+    for (let x = 0; x < row.length; x++) {
+      const gx = x + offset;
+      const gy = y + offset;
+      if (gx >= 0 && gy >= 0 && gx < VILLAGE_GRID_SIZE && gy < VILLAGE_GRID_SIZE) {
+        const ch = row[x];
+        grid[gy][gx] = VALID_TILE_CHARS.has(ch) ? (ch as VillageTileType) : 'P';
+        innerProtected.add(`${gx},${gy}`);
+      }
+    }
+  }
+
+  ensureLandConnectivity(grid, 'P', innerProtected);
+  ensureMinBuildableTiles(grid, MIN_BUILDABLE_TILES, 78, innerProtected);
+
+  return {
+    tileRows: grid.map((r) => r.join('')),
+    offset,
+  };
+}
+
+// =========================================================================
+// DETERMINISTIC PER-NODE INTERIOR RESOURCE DEPOSITS
+// =========================================================================
+
+function pickDepositSpot(
+  candidates: { gx: number; gy: number; score: number }[],
+  usedSpots: { gx: number; gy: number }[],
+  minDist: number,
+): { gx: number; gy: number } | null {
+  for (const c of candidates) {
+    const tooClose = usedSpots.some(
+      (u) => Math.max(Math.abs(u.gx - c.gx), Math.abs(u.gy - c.gy)) < minDist,
+    );
+    if (!tooClose) return { gx: c.gx, gy: c.gy };
+  }
+  return null;
+}
+
+/**
+ * Deterministically spawns resource deposits tied to interior terrain tiles:
+ * - kayu from H (Hutan)
+ * - pangan from T/L (Sawah / Ladang, prioritizing proximity to Sungai A)
+ * - batu from B (Bukit / Dataran Tinggi)
+ * - besi from B (in pegunungan / tambang or rare mineral veins)
+ * - garam from S (Pasir Pesisir near A)
+ * - rempah from H/L (in rempah / hutan_hujan nodes)
+ */
+export function generateNodeDeposits(
+  node: VillageGeneratorNode,
+  tileRows: readonly string[],
+  occupiedTiles?: ReadonlySet<string>,
+): NodeResourceDeposit[] {
+  const n = tileRows.length;
+  const seed = hashStringSeed(
+    `dep::${node.id}::${node.terrain}::${node.type ?? ''}::${node.riverside ? 1 : 0}${node.coastal ? 1 : 0}`,
+  );
+  const rng = createSeededRng(seed);
+  const center = (n - 1) / 2;
+
+  const isReserved = (gx: number, gy: number): boolean => {
+    if (occupiedTiles?.has(`${gx},${gy}`)) return true;
+    // Keep very center 2x2 Balai spot clear so Balai Agung doesn't spawn directly on top of a deposit
+    return Math.abs(gx - center) < 1.6 && Math.abs(gy - center) < 1.6;
+  };
+
+  const candidatesByType: Record<NodeDepositType, { gx: number; gy: number; score: number; tile: VillageTileType }[]> = {
+    kayu: [],
+    pangan: [],
+    batu: [],
+    besi: [],
+    garam: [],
+    rempah: [],
+  };
+
+  for (let gy = 0; gy < n; gy++) {
+    for (let gx = 0; gx < n; gx++) {
+      if (isReserved(gx, gy)) continue;
+      const tile = getVillageTileType(gx, gy, tileRows);
+      const jitter = hash2D(seed, gx, gy, 901) * 0.45;
+
+      if (tile === 'H') {
+        const edgePref = Math.min(gx, gy, n - 1 - gx, n - 1 - gy) <= 3 ? 0.2 : 0;
+        candidatesByType.kayu.push({ gx, gy, score: 1.0 + edgePref + jitter, tile });
+        if (node.type === 'rempah' || node.terrain === 'hutan_hujan') {
+          candidatesByType.rempah.push({ gx, gy, score: 0.95 + jitter, tile });
+        }
+      } else if (tile === 'T' || tile === 'L') {
+        const waterDist = minDistanceToTileType(gx, gy, 'A', tileRows, 4);
+        const riverBonus = waterDist <= 1 ? 0.9 : waterDist <= 2 ? 0.55 : waterDist <= 3 ? 0.25 : 0;
+        const tileBonus = tile === 'T' ? 0.25 : 0.15;
+        candidatesByType.pangan.push({
+          gx,
+          gy,
+          score: 0.8 + riverBonus + tileBonus + jitter,
+          tile,
+        });
+        if (node.type === 'rempah' && tile === 'L') {
+          candidatesByType.rempah.push({ gx, gy, score: 0.9 + jitter, tile });
+        }
+      } else if (tile === 'B') {
+        const hillNeighbors =
+          (getVillageTileType(gx + 1, gy, tileRows) === 'B' ? 1 : 0) +
+          (getVillageTileType(gx - 1, gy, tileRows) === 'B' ? 1 : 0) +
+          (getVillageTileType(gx, gy + 1, tileRows) === 'B' ? 1 : 0) +
+          (getVillageTileType(gx, gy - 1, tileRows) === 'B' ? 1 : 0);
+        candidatesByType.batu.push({ gx, gy, score: 0.9 + hillNeighbors * 0.12 + jitter, tile });
+        if (node.terrain === 'pegunungan' || node.type === 'tambang' || hash2D(seed, gx, gy, 913) > 0.65) {
+          candidatesByType.besi.push({ gx, gy, score: 0.85 + hillNeighbors * 0.14 + jitter, tile });
+        }
+      } else if (tile === 'S') {
+        const nearWater = isVillageTileAdjacentToWater(gx, gy, tileRows);
+        if (nearWater || node.terrain === 'pesisir' || node.coastal || node.type === 'garam') {
+          candidatesByType.garam.push({
+            gx,
+            gy,
+            score: (nearWater ? 1.1 : 0.65) + jitter,
+            tile,
+          });
+        }
+      }
+    }
+  }
+
+  for (const key of DEPOSIT_ORDER) {
+    candidatesByType[key].sort((a, b) => b.score - a.score || a.gy - b.gy || a.gx - b.gx);
+  }
+
+  // Decide target quota per deposit type based on node terrain & type
+  const quotas: Record<NodeDepositType, number> = {
+    kayu: node.terrain === 'hutan_hujan' || node.type === 'hutan' ? 3 : 2,
+    pangan:
+      node.terrain === 'sawah' || node.type === 'lumbung' || node.riverside
+        ? 3
+        : 2,
+    batu: node.terrain === 'pegunungan' || node.type === 'tambang' ? 3 : 2,
+    besi:
+      node.terrain === 'pegunungan' || node.type === 'tambang'
+        ? 2
+        : rng() < 0.38
+          ? 1
+          : 0,
+    garam:
+      node.type === 'garam'
+        ? 2
+        : node.terrain === 'pesisir' || node.coastal
+          ? 1
+          : 0,
+    rempah:
+      node.type === 'rempah'
+        ? 2
+        : node.terrain === 'hutan_hujan' && rng() < 0.55
+          ? 1
+          : 0,
+  };
+
+  const deposits: NodeResourceDeposit[] = [];
+  const usedSpots: { gx: number; gy: number }[] = [];
+
+  const computeQuantity = (type: NodeDepositType, gx: number, gy: number): number => {
+    const roll = hash2D(seed, gx, gy, 955);
+    let baseMin = 160;
+    let baseMax = 340;
+    if (type === 'kayu') {
+      baseMin = node.terrain === 'hutan_hujan' || node.type === 'hutan' ? 240 : 160;
+      baseMax = node.terrain === 'hutan_hujan' || node.type === 'hutan' ? 440 : 320;
+    } else if (type === 'pangan') {
+      const nearRiver = minDistanceToTileType(gx, gy, 'A', tileRows, 2) <= 2;
+      baseMin = node.terrain === 'sawah' || node.type === 'lumbung' || nearRiver ? 240 : 170;
+      baseMax = node.terrain === 'sawah' || node.type === 'lumbung' || nearRiver ? 480 : 340;
+    } else if (type === 'batu') {
+      baseMin = node.terrain === 'pegunungan' || node.type === 'tambang' ? 220 : 150;
+      baseMax = node.terrain === 'pegunungan' || node.type === 'tambang' ? 420 : 300;
+    } else if (type === 'besi') {
+      baseMin = node.terrain === 'pegunungan' || node.type === 'tambang' ? 180 : 110;
+      baseMax = node.terrain === 'pegunungan' || node.type === 'tambang' ? 340 : 220;
+    } else if (type === 'garam') {
+      baseMin = node.type === 'garam' ? 200 : 130;
+      baseMax = node.type === 'garam' ? 380 : 260;
+    } else if (type === 'rempah') {
+      baseMin = node.type === 'rempah' ? 180 : 110;
+      baseMax = node.type === 'rempah' ? 340 : 220;
+    }
+    const raw = baseMin + roll * (baseMax - baseMin);
+    return Math.round(raw / 10) * 10;
+  };
+
+  // Round-robin placement so every eligible resource type gets representation before secondaries
+  const maxRounds = 3;
+  for (let round = 0; round < maxRounds; round++) {
+    for (const depType of DEPOSIT_ORDER) {
+      const currentOfType = deposits.filter((d) => d.type === depType).length;
+      if (currentOfType >= quotas[depType]) continue;
+      if (deposits.length >= 11) break;
+
+      const list = candidatesByType[depType];
+      const chosen = pickDepositSpot(list, usedSpots, 3) ?? pickDepositSpot(list, usedSpots, 2);
+      if (!chosen) continue;
+
+      const tile = getVillageTileType(chosen.gx, chosen.gy, tileRows);
+      const qty = computeQuantity(depType, chosen.gx, chosen.gy);
+      usedSpots.push(chosen);
+      deposits.push({
+        id: `dep_${node.id}_${depType}_${deposits.length + 1}`,
+        type: depType,
+        gx: chosen.gx,
+        gy: chosen.gy,
+        quantity: qty,
+        maxQuantity: qty,
+        terrainTile: tile,
+      });
+    }
+  }
+
+  return deposits;
+}
+
+const interiorPreviewCache = new Map<
+  string,
+  { tileRows: string[]; deposits: NodeResourceDeposit[] }
+>();
+
+/**
+ * Returns deterministic interior tileRows and resource deposits for any world node
+ * (cached per node signature so World Map inspector panels stay fast).
+ */
+export function getDeterministicNodeInteriorPreview(
+  node: VillageGeneratorNode,
+): { tileRows: string[]; deposits: NodeResourceDeposit[] } {
+  const key = `${node.id}|${node.terrain}|${node.riverside ? 1 : 0}|${node.coastal ? 1 : 0}|${node.mountainPass ? 1 : 0}|${node.type ?? ''}`;
+  const cached = interiorPreviewCache.get(key);
+  if (cached) return cached;
+
+  const tileRows = generateVillageTileRows(node);
+  const deposits = generateNodeDeposits(node, tileRows);
+  const result = { tileRows, deposits };
+  interiorPreviewCache.set(key, result);
+  return result;
 }
 

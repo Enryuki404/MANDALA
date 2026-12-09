@@ -12,6 +12,8 @@ export type IslandRegion =
 
 export type FactionTier = 'dusun' | 'desa' | 'kadipaten' | 'kerajaan';
 
+export type VillageTier = 'desa' | 'kadipaten' | 'kerajaan';
+
 export type NodeType =
   | 'ibukota'
   | 'pelabuhan'
@@ -265,7 +267,10 @@ export type VillageBuildingId =
   | 'barak'
   | 'benteng'
   | 'tembok'
-  | 'jalan';
+  | 'jalan'
+  | 'kebun_rempah'
+  | 'balai_prajurit'
+  | 'candi';
 
 export interface PlacedVillageBuilding {
   uid: string;
@@ -275,6 +280,16 @@ export interface PlacedVillageBuilding {
   size: 1 | 2;
   level: number;
   pendingHarvest: number;
+}
+
+export interface ActiveConstruction {
+  id: string;
+  kind: 'build' | 'upgrade';
+  buildingUid: string;
+  buildingType: VillageBuildingId;
+  targetLevel: number;
+  remainingGameMinutes: number;
+  totalGameMinutes: number;
 }
 
 export type PlayerRoleInFaction =
@@ -291,17 +306,34 @@ export interface FellowVillager {
   contribution: number;
 }
 
+export type NodeDepositType = 'kayu' | 'pangan' | 'batu' | 'besi' | 'garam' | 'rempah';
+
+export type InteriorTileChar = 'P' | 'H' | 'A' | 'T' | 'S' | 'L' | 'B';
+
+export interface NodeResourceDeposit {
+  id: string;
+  type: NodeDepositType;
+  gx: number;
+  gy: number;
+  quantity: number;
+  maxQuantity: number;
+  terrainTile: InteriorTileChar;
+}
+
 export interface NodeVillageData {
   nodeId: string;
   name: string;
+  tier: VillageTier;
   tileRows: string[];
+  deposits?: NodeResourceDeposit[];
   placedBuildings: PlacedVillageBuilding[];
+  activeConstructions: ActiveConstruction[];
 }
 
 export interface PlayerVillage {
   name: string;
   homeNodeId: string;
-  tier: 'dusun' | 'desa' | 'kadipaten';
+  tier: FactionTier;
   role: PlayerRoleInFaction;
   placedBuildings: PlacedVillageBuilding[];
   baseDefenseScore: number;

@@ -22,7 +22,7 @@ import {
   Wheat,
   Wind,
 } from 'lucide-react';
-import { TIER_REQUIREMENTS } from '../game/engine';
+import { TIER_REQUIREMENTS, getFactionTierUpStatus } from '../game/engine';
 import { FACTIONS_BY_ID } from '../game/factions';
 import { getSeason, seasonLabel } from '../game/terrain';
 import { GameState, ResourceType } from '../game/types';
@@ -73,6 +73,7 @@ export const TopHud: React.FC<TopHudProps> = React.memo(({
   const faction = state.factions[state.playerFactionId];
   const def = FACTIONS_BY_ID[state.playerFactionId];
   const tierInfo = TIER_REQUIREMENTS[faction.tier];
+  const tierUpStatus = getFactionTierUpStatus(state);
   const activeVotingCount = state.proposals.filter(
     (p) => p.factionId === state.playerFactionId && p.status === 'voting',
   ).length;
@@ -134,10 +135,15 @@ export const TopHud: React.FC<TopHudProps> = React.memo(({
               </span>
               {tierInfo.next && (
                 <button
+                  type="button"
                   onClick={onUpgradeTier}
-                  className="btn-gold"
-                  style={{ padding: '1px 7px', borderRadius: 6, fontSize: 10 }}
-                  title="Naik tingkat pemerintahan wilayah"
+                  className={tierUpStatus.canUpgrade ? 'btn-gold pulse-gold' : 'btn-ghost'}
+                  style={{ padding: '2px 8px', borderRadius: 6, fontSize: 10 }}
+                  title={
+                    tierUpStatus.canUpgrade
+                      ? `Siap naik ke ${TIER_REQUIREMENTS[tierInfo.next].label}!`
+                      : `Lihat syarat naik ke ${TIER_REQUIREMENTS[tierInfo.next].label}`
+                  }
                 >
                   Naik → {TIER_REQUIREMENTS[tierInfo.next].label}
                 </button>

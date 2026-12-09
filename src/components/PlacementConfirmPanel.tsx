@@ -1,15 +1,47 @@
 import React from 'react';
-import { CheckCircle2, Compass, MapPin, RotateCcw, Route, X } from 'lucide-react';
-import { CapitalDistanceInfo } from '../game/engine';
+import {
+  CheckCircle2,
+  Compass,
+  Droplets,
+  Gem,
+  MapPin,
+  Mountain,
+  RotateCcw,
+  Route,
+  Sprout,
+  Trees,
+  Wheat,
+  X,
+} from 'lucide-react';
+import { CapitalDistanceInfo, getNodeDeposits } from '../game/engine';
 import { FACTIONS_BY_ID } from '../game/factions';
 import {
+  DEPOSIT_META,
+  DEPOSIT_ORDER,
   RESOURCE_ICON,
   RESOURCE_LABEL,
   TERRAIN_DEFS,
   getNodeProductionModLines,
   pctText,
 } from '../game/terrain';
-import { EdgeType, GameState, MapNode, ResourceType } from '../game/types';
+import { EdgeType, GameState, MapNode, NodeDepositType, ResourceType } from '../game/types';
+
+function renderDepositIcon(type: NodeDepositType, size = 12) {
+  switch (type) {
+    case 'kayu':
+      return <Trees size={size} aria-hidden="true" />;
+    case 'pangan':
+      return <Wheat size={size} aria-hidden="true" />;
+    case 'batu':
+      return <Mountain size={size} aria-hidden="true" />;
+    case 'besi':
+      return <Gem size={size} aria-hidden="true" />;
+    case 'garam':
+      return <Droplets size={size} aria-hidden="true" />;
+    case 'rempah':
+      return <Sprout size={size} aria-hidden="true" />;
+  }
+}
 
 interface PlacementConfirmPanelProps {
   state: GameState;
@@ -49,6 +81,15 @@ export const PlacementConfirmPanel: React.FC<PlacementConfirmPanelProps> = ({
     ([, val]) => val > 0,
   );
   const prodModLines = getNodeProductionModLines(node);
+  const nodeDeposits = getNodeDeposits(state, node.id);
+  const depositTotals = DEPOSIT_ORDER.map((type) => {
+    const matching = nodeDeposits.filter((d) => d.type === type && d.quantity > 0);
+    return {
+      type,
+      count: matching.length,
+      total: matching.reduce((sum, d) => sum + d.quantity, 0),
+    };
+  }).filter((item) => item.count > 0);
 
   const uniqueRouteTypes = distanceInfo
     ? Array.from(new Set(distanceInfo.routeTypes)).map((t) => EDGE_TYPE_LABEL[t])
@@ -255,6 +296,62 @@ export const PlacementConfirmPanel: React.FC<PlacementConfirmPanelProps> = ({
             </div>
           )}
         </div>
+
+        {/* Interior Resource Deposits Preview */}
+        {depositTotals.length > 0 && (
+          <div
+            style={{
+              background: 'rgba(0,0,0,0.24)',
+              border: '1px solid rgba(212,168,83,0.22)',
+              borderRadius: 10,
+              padding: 11,
+            }}
+          >
+            <div
+              style={{
+                fontSize: 11,
+                fontWeight: 700,
+                color: 'var(--gold)',
+                marginBottom: 7,
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+              }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <Gem size={12} aria-hidden="true" /> Deposit Interior ({nodeDeposits.length} titik)
+              </span>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 5 }}>
+              {depositTotals.map((item) => {
+                const meta = DEPOSIT_META[item.type];
+                return (
+                  <div
+                    key={item.type}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      padding: '5px 7px',
+                      borderRadius: 7,
+                      background: 'rgba(255,255,255,0.04)',
+                      border: `1px solid ${meta.color}55`,
+                      fontSize: 11,
+                    }}
+                  >
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                      <span style={{ color: meta.accentColor, display: 'inline-flex' }}>
+                        {renderDepositIcon(item.type, 12)}
+                      </span>
+                      {meta.shortName} ({item.count})
+                    </span>
+                    <strong style={{ color: meta.accentColor }}>{item.total}</strong>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* Distance & Route to Faction Capital */}
         <div

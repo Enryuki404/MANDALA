@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
+  CheckCircle2,
+  Clock,
   Compass,
   Crown,
   Globe,
@@ -9,6 +11,8 @@ import {
   Home,
   ScrollText,
   Shield,
+  X,
+  XCircle,
 } from 'lucide-react';
 import { BattlePreviewModal } from './components/BattlePreviewModal';
 import { DiplomacyPrasastiModal } from './components/DiplomacyPrasastiModal';
@@ -22,6 +26,8 @@ import { TopHud } from './components/TopHud';
 import { VillageViewCanvas } from './components/VillageViewCanvas';
 import { MapLayerState, WorldMapCanvas } from './components/WorldMapCanvas';
 import {
+  TIER_REQUIREMENTS,
+  VILLAGE_TIER_LABELS,
   advanceToNextSiegeWindow,
   buildBridge,
   buildMountainPass,
@@ -40,6 +46,7 @@ import {
   getDistanceToFactionCapital,
   getEligibleStartingNodes,
   getFactionHomeRegion,
+  getFactionTierUpStatus,
   getOrCreateNodeVillage,
   harvestAllVillage,
   harvestPlacedBuilding,
@@ -104,7 +111,7 @@ export function App() {
     ratio: number;
   } | null>(null);
   const [showSupplyOverlay, setShowSupplyOverlay] = useState<boolean>(true);
-  const [openModal, setOpenModal] = useState<'none' | 'musyawarah' | 'diplomasi'>('none');
+  const [openModal, setOpenModal] = useState<'none' | 'musyawarah' | 'diplomasi' | 'tier_up'>('none');
   const [muted, setMuted] = useState<boolean>(() => isSoundMuted());
   const [toast, setToast] = useState<string | null>(null);
 
@@ -540,7 +547,10 @@ export function App() {
             onToggleSupply={handleToggleSupply}
             onOpenMusyawarah={handleOpenMusyawarah}
             onOpenDiplomacy={handleOpenDiplomacy}
-            onUpgradeTier={() => handleActionResult(upgradeFactionTier(gameState), playUpgrade)}
+            onUpgradeTier={() => {
+              playClick();
+              setOpenModal('tier_up');
+            }}
             onFocusDisaster={(nid) => {
               const targetNode = gameState.nodes[nid];
               if (targetNode && targetNode.ownerFactionId === gameState.playerFactionId) {
@@ -577,9 +587,11 @@ export function App() {
             <VillageViewCanvas
               state={gameState}
               nodeId={currentVillageNodeId}
-              onUpgradeBuilding={(uid) =>
-                handleActionResult(upgradePlacedBuilding(gameState, uid, currentVillageNodeId), playUpgrade)
-              }
+              onUpgradeBuilding={(uid) => {
+                const res = upgradePlacedBuilding(gameState, uid, currentVillageNodeId);
+                handleActionResult(res, playUpgrade);
+                return !res.error;
+              }}
               onHarvestBuilding={(uid) => {
                 playHarvest();
                 setGameState((s) => (s ? harvestPlacedBuilding(s, uid, currentVillageNodeId) : s));
@@ -860,6 +872,281 @@ export function App() {
           }}
         />
       )}
+
+      {/* Tier-Up Requirements Modal (shows interior-filled & faction tier requirements in Indonesian) */}
+      {!isPlacementPhase && gameState && openModal === 'tier_up' && (() => {
+        const tierStatus = getFactionTierUpStatus(gameState);
+        const faction = gameState.factions[gameState.playerFactionId];
+        const nextLabel = tierStatus.nextTier ? TIER_REQUIREMENTS[tierStatus.nextTier].label : null;
+        return (
+          <ModalDialog
+            ariaLabelledBy="tier-up-modal-title"
+            onClose={() => setOpenModal('none')}
+            zIndex={55}
+            backdropBackground="rgba(4, 15, 13, 0.82)"
+          >
+            <div
+              className="panel-surface"
+              style={{
+                maxWidth: 540,
+                width: '100%',
+                borderRadius: 16,
+                padding: 22,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 14,
+                maxHeight: '88vh',
+                overflowY: 'auto',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <Crown size={22} color="var(--gold-bright)" aria-hidden="true" />
+                  <div>
+                    <div style={{ fontSize: 10.5, color: 'var(--gold)', fontWeight: 700 }}>
+                      KENAIKAN TINGKAT PEMERINTAHAN
+                    </div>
+                    <h2 id="tier-up-modal-title" className="font-display" style={{ margin: 0, fontSize: 20, color: 'var(--gold-bright)' }}>
+                      {nextLabel
+                        ? `${TIER_REQUIREMENTS[tierStatus.currentTier].label} → ${nextLabel}`
+                        : 'Tingkat Tertinggi Tercapai'}
+                    </h2>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setOpenModal('none')}
+                  className="btn-ghost"
+                  aria-label="Tutup dialog naik tier"
+                  style={{ padding: 5, borderRadius: 7 }}
+                >
+                  <X size={15} aria-hidden="true" />
+                </button>
+              </div>
+
+              {tierStatus.nextTier ? (
+                <>
+                  {/* 1. Territory count */}
+                  <div
+                    style={{
+                      background: 'rgba(0,0,0,0.26)',
+                      borderRadius: 10,
+                      padding: 12,
+                      border: tierStatus.nodesReady
+                        ? '1px solid rgba(34, 197, 94, 0.4)'
+                        : '1px solid rgba(248, 113, 113, 0.4)',
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      fontSize: 12.5,
+                    }}
+                  >
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                      {tierStatus.nodesReady ? (
+                        <CheckCircle2 size={15} color="#86efac" aria-hidden="true" />
+                      ) : (
+                        <XCircle size={15} color="#fca5a5" aria-hidden="true" />
+                      )}
+                      Wilayah Dikuasai Fraksi
+                    </span>
+                    <strong style={{ color: tierStatus.nodesReady ? '#86efac' : '#fca5a5' }}>
+                      {tierStatus.ownedNodes} / {tierStatus.minNodes} wilayah
+                    </strong>
+                  </div>
+
+                  {/* 2. Home village interior filled requirement */}
+                  {tierStatus.interiorRequired && tierStatus.homeVillageStatus && (
+                    <div
+                      style={{
+                        background: 'rgba(0,0,0,0.26)',
+                        borderRadius: 10,
+                        padding: 12,
+                        border: tierStatus.interiorReady
+                          ? '1px solid rgba(34, 197, 94, 0.4)'
+                          : '1px solid rgba(248, 113, 113, 0.45)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 8,
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12.5 }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontWeight: 700 }}>
+                          {tierStatus.interiorReady ? (
+                            <CheckCircle2 size={15} color="#86efac" aria-hidden="true" />
+                          ) : (
+                            <XCircle size={15} color="#fca5a5" aria-hidden="true" />
+                          )}
+                          Interior Desa Utama Terisi Penuh (Tier {VILLAGE_TIER_LABELS[tierStatus.homeVillageStatus.currentTier]})
+                        </span>
+                        <strong style={{ color: tierStatus.interiorReady ? '#86efac' : '#fde68a' }}>
+                          {tierStatus.homeVillageStatus.builtCount}/{tierStatus.homeVillageStatus.totalCount}
+                        </strong>
+                      </div>
+                      <div style={{ fontSize: 11, color: 'var(--parchment-muted)', lineHeight: 1.45 }}>
+                        Setiap jenis bangunan yang tersedia pada tier saat ini wajib sudah selesai dibangun minimal 1 kali di desa utamamu ({gameState.playerVillage.name}).
+                      </div>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 5 }}>
+                        {tierStatus.homeVillageStatus.requirements.map((item) => {
+                          const isBuilt = item.status === 'built';
+                          const isBuilding = item.status === 'building';
+                          return (
+                            <div
+                              key={item.type}
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: 5,
+                                padding: '5px 7px',
+                                borderRadius: 7,
+                                fontSize: 11,
+                                background: isBuilt
+                                  ? 'rgba(34, 197, 94, 0.12)'
+                                  : isBuilding
+                                    ? 'rgba(245, 158, 11, 0.14)'
+                                    : 'rgba(239, 68, 68, 0.12)',
+                                color: isBuilt ? '#bbf7d0' : isBuilding ? '#fde68a' : '#fecaca',
+                              }}
+                            >
+                              {isBuilt ? (
+                                <CheckCircle2 size={12} style={{ flexShrink: 0 }} aria-hidden="true" />
+                              ) : isBuilding ? (
+                                <Clock size={12} style={{ flexShrink: 0 }} aria-hidden="true" />
+                              ) : (
+                                <XCircle size={12} style={{ flexShrink: 0 }} aria-hidden="true" />
+                              )}
+                              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                {item.name}
+                                {!isBuilt && !isBuilding && item.unlockBalaiLevel > tierStatus.homeVillageStatus!.currentBalaiLevel
+                                  ? ` (Balai Lv.${item.unlockBalaiLevel})`
+                                  : isBuilding
+                                    ? ' (Dibangun)'
+                                    : ''}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                      {!tierStatus.interiorReady && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOpenModal('none');
+                            handleEnterVillage(gameState.playerVillage.homeNodeId);
+                          }}
+                          className="btn-ghost"
+                          style={{
+                            padding: '6px 10px',
+                            borderRadius: 8,
+                            fontSize: 11.5,
+                            alignSelf: 'flex-start',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 6,
+                          }}
+                        >
+                          <Home size={13} aria-hidden="true" /> Masuk Desa untuk Melengkapi Bangunan
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {/* 3. Resources */}
+                  <div
+                    style={{
+                      background: 'rgba(0,0,0,0.26)',
+                      borderRadius: 10,
+                      padding: 12,
+                      border: tierStatus.resourcesReady
+                        ? '1px solid rgba(34, 197, 94, 0.4)'
+                        : '1px solid rgba(248, 113, 113, 0.4)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 6,
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12.5, fontWeight: 700 }}>
+                      {tierStatus.resourcesReady ? (
+                        <CheckCircle2 size={15} color="#86efac" aria-hidden="true" />
+                      ) : (
+                        <XCircle size={15} color="#fca5a5" aria-hidden="true" />
+                      )}
+                      Biaya Sumber Daya
+                    </div>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, fontSize: 11.5 }}>
+                      {Object.entries(tierStatus.cost).map(([k, v]) => {
+                        if (!v) return null;
+                        const have = Math.floor(faction.resources[k as keyof typeof faction.resources] ?? 0);
+                        const ok = have >= v;
+                        return (
+                          <span
+                            key={k}
+                            style={{
+                              padding: '3px 8px',
+                              borderRadius: 6,
+                              background: ok ? 'rgba(34,197,94,0.12)' : 'rgba(239,68,68,0.16)',
+                              color: ok ? '#bbf7d0' : '#fecaca',
+                            }}
+                          >
+                            {k}: <strong>{have}</strong>/{v}
+                          </span>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Summary of unmet requirements */}
+                  {tierStatus.unmetReasons.length > 0 && (
+                    <div
+                      style={{
+                        background: 'rgba(127, 29, 29, 0.3)',
+                        border: '1px solid rgba(248, 113, 113, 0.5)',
+                        borderRadius: 9,
+                        padding: '8px 10px',
+                        fontSize: 11.5,
+                        color: '#fecaca',
+                        lineHeight: 1.5,
+                      }}
+                    >
+                      <div style={{ fontWeight: 700, marginBottom: 3 }}>Syarat yang belum terpenuhi:</div>
+                      {tierStatus.unmetReasons.map((reason, idx) => (
+                        <div key={idx}>• {reason}</div>
+                      ))}
+                    </div>
+                  )}
+
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
+                    <button
+                      type="button"
+                      onClick={() => setOpenModal('none')}
+                      className="btn-ghost"
+                      style={{ padding: '8px 14px', borderRadius: 9, fontSize: 12.5 }}
+                    >
+                      Tutup
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!tierStatus.canUpgrade}
+                      onClick={() => {
+                        const res = upgradeFactionTier(gameState);
+                        handleActionResult(res, playUpgrade);
+                        if (!res.error) setOpenModal('none');
+                      }}
+                      className="btn-gold"
+                      style={{ padding: '8px 16px', borderRadius: 9, fontSize: 12.5 }}
+                    >
+                      Sahkan Naik ke {nextLabel}
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <p style={{ margin: 0, fontSize: 13, color: '#86efac' }}>
+                  Fraksimu sudah mencapai tingkat tertinggi Kerajaan / Kesultanan!
+                </p>
+              )}
+            </div>
+          </ModalDialog>
+        );
+      })()}
 
       {/* Mandala Choice Dialog when defeating a rival capital */}
       {!isPlacementPhase && gameState?.pendingMandalaChoice && (
