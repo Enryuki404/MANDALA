@@ -1,15 +1,188 @@
-import { VILLAGE_GRID_SIZE, getVillageTileType, isVillageTileAdjacentToWater } from '../game/terrain';
-import { NodeResourceDeposit, PlacedVillageBuilding } from '../game/types';
+import {
+  VILLAGE_GRID_SIZE,
+  VillageTileType,
+  getVillageTileType,
+  isVillageTileAdjacentToWater,
+} from '../game/terrain';
+import { NodeDepositType, NodeResourceDeposit, PlacedVillageBuilding } from '../game/types';
 
 export type VillageBuildingRenderInput = Pick<
   PlacedVillageBuilding,
   'type' | 'gx' | 'gy' | 'size' | 'level'
 >;
 
+export interface WallNeighbors {
+  /** Orthogonal neighbor at (gx, gy - 1) */
+  up: boolean;
+  /** Orthogonal neighbor at (gx, gy + 1) */
+  down: boolean;
+  /** Orthogonal neighbor at (gx - 1, gy) */
+  left: boolean;
+  /** Orthogonal neighbor at (gx + 1, gy) */
+  right: boolean;
+}
+
 export interface DrawVillageBuildingOptions {
   tileRows?: readonly string[];
   gridCols?: number;
   gridRows?: number;
+  wallNeighbors?: WallNeighbors;
+}
+
+export function getWallTileKey(gx: number, gy: number): string {
+  return `${gx},${gy}`;
+}
+
+export function buildWallTileSet(
+  buildings: readonly Pick<PlacedVillageBuilding, 'uid' | 'type' | 'gx' | 'gy'>[],
+  ignoreUid?: string,
+): Set<string> {
+  const set = new Set<string>();
+  for (const b of buildings) {
+    if (b.type !== 'tembok') continue;
+    if (ignoreUid && b.uid === ignoreUid) continue;
+    set.add(getWallTileKey(b.gx, b.gy));
+  }
+  return set;
+}
+
+export function computeWallNeighbors(
+  gx: number,
+  gy: number,
+  wallTiles: ReadonlySet<string>,
+): WallNeighbors {
+  return {
+    up: wallTiles.has(getWallTileKey(gx, gy - 1)),
+    down: wallTiles.has(getWallTileKey(gx, gy + 1)),
+    left: wallTiles.has(getWallTileKey(gx - 1, gy)),
+    right: wallTiles.has(getWallTileKey(gx + 1, gy)),
+  };
+}
+
+export interface DepositClusterNeighbors {
+  /** Connected to same-type deposit or matching terrain tile at (gx, gy - 1) -> -v */
+  up: boolean;
+  /** Connected to same-type deposit or matching terrain tile at (gx, gy + 1) -> +v */
+  down: boolean;
+  /** Connected to same-type deposit or matching terrain tile at (gx - 1, gy) -> -u */
+  left: boolean;
+  /** Connected to same-type deposit or matching terrain tile at (gx + 1, gy) -> +u */
+  right: boolean;
+  /** Direct adjacent deposit of the same resource type */
+  sameDepositUp: boolean;
+  sameDepositDown: boolean;
+  sameDepositLeft: boolean;
+  sameDepositRight: boolean;
+  /** Diagonal cluster continuity flags */
+  upLeft: boolean;
+  upRight: boolean;
+  downLeft: boolean;
+  downRight: boolean;
+  connectedCount: number;
+  sameDepositCount: number;
+}
+
+export interface DrawResourceDepositOptions {
+  isSelected?: boolean;
+  isHovered?: boolean;
+  /** Deterministic node seed signature for stable per-instance shape variants */
+  nodeSeed?: string;
+  /** Render-time neighbor links derived from current deposits & terrain grid */
+  clusterNeighbors?: DepositClusterNeighbors;
+}
+
+export function getDepositTileKey(gx: number, gy: number): string {
+  return `${gx},${gy}`;
+}
+
+export function buildDepositTileMap(
+  deposits: readonly Pick<NodeResourceDeposit, 'type' | 'gx' | 'gy' | 'quantity'>[],
+): Map<string, NodeDepositType> {
+  const map = new Map<string, NodeDepositType>();
+  for (const dep of deposits) {
+    if (dep.quantity <= 0) continue;
+    map.set(getDepositTileKey(dep.gx, dep.gy), dep.type);
+  }
+  return map;
+}
+
+export function isDepositMatchingTerrain(
+  depositType: NodeDepositType,
+  tileType: VillageTileType,
+): boolean {
+  switch (depositType) {
+    case 'kayu':
+      return tileType === 'H';
+    case 'pangan':
+      return tileType === 'T' || tileType === 'L';
+    case 'batu':
+      return tileType === 'B';
+    case 'besi':
+      return tileType === 'B';
+    case 'garam':
+      return tileType === 'S';
+    case 'rempah':
+      return tileType === 'H' || tileType === 'L';
+  }
+}
+
+export function computeDepositClusterNeighbors(
+  deposit: Pick<NodeResourceDeposit, 'type' | 'gx' | 'gy'>,
+  depositTiles: ReadonlyMap<string, NodeDepositType>,
+  tileRows?: readonly string[],
+  gridCols = VILLAGE_GRID_SIZE,
+  gridRows = VILLAGE_GRID_SIZE,
+): DepositClusterNeighbors {
+  const check = (nx: number, ny: number): { sameDeposit: boolean; connected: boolean } => {
+    if (nx < 0 || ny < 0 || nx >= gridCols || ny >= gridRows) {
+      return { sameDeposit: false, connected: false };
+    }
+    const sameDeposit = depositTiles.get(getDepositTileKey(nx, ny)) === deposit.type;
+    if (sameDeposit) return { sameDeposit: true, connected: true };
+    const tileType = getVillageTileType(nx, ny, tileRows);
+    return {
+      sameDeposit: false,
+      connected: isDepositMatchingTerrain(deposit.type, tileType),
+    };
+  };
+
+  const nUp = check(deposit.gx, deposit.gy - 1);
+  const nDown = check(deposit.gx, deposit.gy + 1);
+  const nLeft = check(deposit.gx - 1, deposit.gy);
+  const nRight = check(deposit.gx + 1, deposit.gy);
+
+  const upLeft = check(deposit.gx - 1, deposit.gy - 1).connected;
+  const upRight = check(deposit.gx + 1, deposit.gy - 1).connected;
+  const downLeft = check(deposit.gx - 1, deposit.gy + 1).connected;
+  const downRight = check(deposit.gx + 1, deposit.gy + 1).connected;
+
+  const connectedCount =
+    (nUp.connected ? 1 : 0) +
+    (nDown.connected ? 1 : 0) +
+    (nLeft.connected ? 1 : 0) +
+    (nRight.connected ? 1 : 0);
+  const sameDepositCount =
+    (nUp.sameDeposit ? 1 : 0) +
+    (nDown.sameDeposit ? 1 : 0) +
+    (nLeft.sameDeposit ? 1 : 0) +
+    (nRight.sameDeposit ? 1 : 0);
+
+  return {
+    up: nUp.connected,
+    down: nDown.connected,
+    left: nLeft.connected,
+    right: nRight.connected,
+    sameDepositUp: nUp.sameDeposit,
+    sameDepositDown: nDown.sameDeposit,
+    sameDepositLeft: nLeft.sameDeposit,
+    sameDepositRight: nRight.sameDeposit,
+    upLeft,
+    upRight,
+    downLeft,
+    downRight,
+    connectedCount,
+    sameDepositCount,
+  };
 }
 
 interface Pt {
@@ -747,6 +920,68 @@ function drawIsoLog(
 
   // Inner heartwood ring dot
   ctx.fillStyle = PALETTE.woodLight;
+  ctx.beginPath();
+  ctx.ellipse(pFront.x, pFront.y, radius * 0.36, radius * 0.42, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawIsoLogOriented(
+  ctx: CanvasRenderingContext2D,
+  iso: IsoHelper,
+  axis: 'u' | 'v',
+  a0: number,
+  a1: number,
+  crossCenter: number,
+  zCenter: number,
+  radius: number,
+) {
+  const start = Math.min(a0, a1);
+  const end = Math.max(a0, a1);
+  if (axis === 'u') {
+    drawIsoLog(ctx, iso, start, end, crossCenter, zCenter, radius);
+    return;
+  }
+
+  const { pt, poly } = iso;
+  const pBack = pt(crossCenter, start, zCenter);
+  const pFront = pt(crossCenter, end, zCenter);
+
+  // Cylinder bark body running along v-axis (NE -> SW)
+  poly(
+    [
+      { x: pBack.x, y: pBack.y - radius },
+      { x: pFront.x, y: pFront.y - radius },
+      { x: pFront.x, y: pFront.y + radius * 0.1 },
+      { x: pBack.x, y: pBack.y + radius * 0.1 },
+    ],
+    PALETTE.woodMid,
+    OUTLINE,
+    0.85,
+  );
+  poly(
+    [
+      { x: pBack.x, y: pBack.y + radius * 0.1 },
+      { x: pFront.x, y: pFront.y + radius * 0.1 },
+      { x: pFront.x, y: pFront.y + radius },
+      { x: pBack.x, y: pBack.y + radius },
+    ],
+    PALETTE.timberDark,
+    OUTLINE,
+    0.85,
+  );
+
+  // Circular cut wood end facing viewer-left (+v, slightly shaded vs +u)
+  ctx.save();
+  ctx.fillStyle = '#d8b47c';
+  ctx.strokeStyle = OUTLINE;
+  ctx.lineWidth = 0.9;
+  ctx.beginPath();
+  ctx.ellipse(pFront.x, pFront.y, radius * 0.85, radius, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = PALETTE.woodMid;
   ctx.beginPath();
   ctx.ellipse(pFront.x, pFront.y, radius * 0.36, radius * 0.42, 0, 0, Math.PI * 2);
   ctx.fill();
@@ -1630,113 +1865,304 @@ function drawBenteng(ctx: CanvasRenderingContext2D, iso: IsoHelper) {
 }
 
 // =========================================================================
-// 10. TEMBOK: Low brick wall along tile's long axis, crenellated top, NO roof
+// 10. TEMBOK: Auto-linking low terracotta brick wall, crenellated top, NO roof
+// Supports all 16 4-neighbor masks: isolated, end cap, straight, corner, T, cross
 // =========================================================================
-function drawTembok(iso: IsoHelper) {
-  const { halfW, halfH, hs, poly } = iso;
-  iso.shadow(0.86, 0.42, 2.0);
-
-  // Coordinates along tile's horizontal long axis (s in [-1, 1] -> x) and short axis (t in [-1, 1] -> y)
-  const origin = iso.pt(0, 0, 0);
-  const wPt = (s: number, t: number, z = 0): Pt => ({
-    x: origin.x + s * halfW,
-    y: origin.y + t * halfH - z,
-  });
+function drawTembok(
+  ctx: CanvasRenderingContext2D,
+  iso: IsoHelper,
+  neighbors?: WallNeighbors,
+) {
+  const { pt, poly, box, hs } = iso;
+  const up = Boolean(neighbors?.up);       // (gx, gy - 1) -> -v direction
+  const down = Boolean(neighbors?.down);   // (gx, gy + 1) -> +v direction
+  const left = Boolean(neighbors?.left);   // (gx - 1, gy) -> -u direction
+  const right = Boolean(neighbors?.right); // (gx + 1, gy) -> +u direction
+  const count = (up ? 1 : 0) + (down ? 1 : 0) + (left ? 1 : 0) + (right ? 1 : 0);
 
   const zWall = 9.5 * hs;
-  const sL = -0.88;
-  const sR = 0.88;
-  const tBack = -0.24;
-  const tFrontSide = 0.20;
-  const tFrontMid = 0.30;
-
-  // Left-front wall facet (darker Majapahit terracotta brick)
-  poly(
-    [wPt(sL, 0, 0), wPt(0, tFrontMid, 0), wPt(0, tFrontMid, zWall), wPt(sL, 0, zWall)],
-    PALETTE.terraDark,
-    OUTLINE,
-    1.0,
-  );
-  // Right-front wall facet (lighter Majapahit terracotta brick)
-  poly(
-    [wPt(0, tFrontMid, 0), wPt(sR, 0, 0), wPt(sR, 0, zWall), wPt(0, tFrontMid, zWall)],
-    PALETTE.terraLight,
-    OUTLINE,
-    1.0,
-  );
-  // Flat walkway top (no roof)
-  poly(
-    [
-      wPt(sL, 0, zWall),
-      wPt(-0.62, tBack, zWall),
-      wPt(0.62, tBack, zWall),
-      wPt(sR, 0, zWall),
-      wPt(0.62, tFrontSide, zWall),
-      wPt(0, tFrontMid, zWall),
-      wPt(-0.62, tFrontSide, zWall),
-    ],
-    PALETTE.terraBright,
-    OUTLINE,
-    0.95,
-  );
-
-  // Subtle horizontal brick course line on front facets
-  poly(
-    [
-      wPt(sL * 0.94, 0.02, zWall * 0.45),
-      wPt(0, tFrontMid, zWall * 0.45),
-      wPt(0, tFrontMid, zWall * 0.56),
-      wPt(sL * 0.94, 0.02, zWall * 0.56),
-    ],
-    '#6e2214',
-    null,
-  );
-  poly(
-    [
-      wPt(0, tFrontMid, zWall * 0.45),
-      wPt(sR * 0.94, 0.02, zWall * 0.45),
-      wPt(sR * 0.94, 0.02, zWall * 0.56),
-      wPt(0, tFrontMid, zWall * 0.56),
-    ],
-    PALETTE.terraMid,
-    null,
-  );
-
-  // Crenellations / merlons (gerigi) along the top edge
   const merlonH = 3.4;
-  const slots: [number, number][] = [
-    [-0.80, -0.50],
-    [-0.32, -0.04],
-    [0.04, 0.32],
-    [0.50, 0.80],
-  ];
-  for (const [a, b] of slots) {
-    const isRight = (a + b) / 2 >= 0;
-    const tFrontA = tFrontMid * (1 - Math.abs(a) * 0.65);
-    const tFrontB = tFrontMid * (1 - Math.abs(b) * 0.65);
-    const tBackM = tBack * 0.45;
-    // Front face of merlon
-    poly(
-      [
-        wPt(a, tFrontA, zWall),
-        wPt(b, tFrontB, zWall),
-        wPt(b, tFrontB, zWall + merlonH),
-        wPt(a, tFrontA, zWall + merlonH),
-      ],
-      isRight ? PALETTE.terraLight : PALETTE.terraDark,
-      OUTLINE,
-      0.85,
+
+  // Arm half-thickness w = 0.32 ensures 25 * w <= zWall so front neighbors cleanly cover seam caps
+  const w = 0.32;
+  const isolatedHalf = 0.44;
+  const endCapHalf = 0.40;
+  // Tiny back-seam overlap seals subpixel anti-aliasing cracks between adjacent tiles
+  const eBack = 1.015;
+  const eFront = 1.0;
+
+  const uMin = count === 0 ? isolatedHalf : count === 1 && right ? endCapHalf : w;
+  const uMax = count === 0 ? isolatedHalf : count === 1 && left ? endCapHalf : w;
+  const vMin = count === 0 ? isolatedHalf : count === 1 && down ? endCapHalf : w;
+  const vMax = count === 0 ? isolatedHalf : count === 1 && up ? endCapHalf : w;
+
+  // Build unified clockwise 2D footprint loop around [-uMin, uMax] x [-vMin, vMax] + connected arms
+  interface FootprintEdge {
+    a: [number, number];
+    b: [number, number];
+    isSeam: boolean;
+  }
+  const edges: FootprintEdge[] = [];
+
+  // -v side: (-uMin, -vMin) -> (+uMax, -vMin)
+  if (up) {
+    edges.push(
+      { a: [-w, -w], b: [-w, -eBack], isSeam: false },
+      { a: [-w, -eBack], b: [w, -eBack], isSeam: true },
+      { a: [w, -eBack], b: [w, -w], isSeam: false },
     );
-    // Top face of merlon
+  } else {
+    edges.push({ a: [-uMin, -vMin], b: [uMax, -vMin], isSeam: false });
+  }
+
+  // +u side: (+uMax, -vMin) -> (+uMax, +vMax)
+  if (right) {
+    edges.push(
+      { a: [w, -w], b: [eFront, -w], isSeam: false },
+      { a: [eFront, -w], b: [eFront, w], isSeam: true },
+      { a: [eFront, w], b: [w, w], isSeam: false },
+    );
+  } else {
+    edges.push({ a: [uMax, -vMin], b: [uMax, vMax], isSeam: false });
+  }
+
+  // +v side: (+uMax, +vMax) -> (-uMin, +vMax)
+  if (down) {
+    edges.push(
+      { a: [w, w], b: [w, eFront], isSeam: false },
+      { a: [w, eFront], b: [-w, eFront], isSeam: true },
+      { a: [-w, eFront], b: [-w, w], isSeam: false },
+    );
+  } else {
+    edges.push({ a: [uMax, vMax], b: [-uMin, vMax], isSeam: false });
+  }
+
+  // -u side: (-uMin, +vMax) -> (-uMin, -vMin)
+  if (left) {
+    edges.push(
+      { a: [-w, w], b: [-eBack, w], isSeam: false },
+      { a: [-eBack, w], b: [-eBack, -w], isSeam: true },
+      { a: [-eBack, -w], b: [-w, -w], isSeam: false },
+    );
+  } else {
+    edges.push({ a: [-uMin, vMax], b: [-uMin, -vMin], isSeam: false });
+  }
+
+  const footprintVerts = edges.map((e) => e.a);
+
+  // 1. Ground shadow conforming to wall shape
+  if (count === 0) {
+    iso.shadow(0.56, 0.50, 2.0);
+  } else {
+    const shadowPts = footprintVerts.map(([u, v]) => {
+      const p = pt(u, v, 0);
+      return { x: p.x, y: p.y + 2.4 };
+    });
+    poly(shadowPts, SHADOW_COLOR, null);
+  }
+
+  const strokeSeg = (p1: Pt, p2: Pt, lineWidth = 1.0) => {
+    ctx.save();
+    ctx.strokeStyle = OUTLINE;
+    ctx.lineWidth = lineWidth;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(p1.x, p1.y);
+    ctx.lineTo(p2.x, p2.y);
+    ctx.stroke();
+    ctx.restore();
+  };
+
+  // Left-facing shaded vertical wall facet (+v normal, darker Majapahit terracotta brick)
+  const drawLeftFace = (
+    u0: number,
+    u1: number,
+    v: number,
+    strokeStartVert: boolean,
+    strokeEndVert: boolean,
+  ) => {
+    poly(
+      [pt(u0, v, 0), pt(u1, v, 0), pt(u1, v, zWall), pt(u0, v, zWall)],
+      PALETTE.terraDark,
+      null,
+    );
     poly(
       [
-        wPt(a, tBackM, zWall + merlonH),
-        wPt(b, tBackM, zWall + merlonH),
-        wPt(b, tFrontB, zWall + merlonH),
-        wPt(a, tFrontA, zWall + merlonH),
+        pt(u0, v, zWall * 0.45),
+        pt(u1, v, zWall * 0.45),
+        pt(u1, v, zWall * 0.56),
+        pt(u0, v, zWall * 0.56),
       ],
+      '#6e2214',
+      null,
+    );
+    strokeSeg(pt(u0, v, 0), pt(u1, v, 0), 1.0);
+    if (strokeStartVert) strokeSeg(pt(u0, v, 0), pt(u0, v, zWall), 1.0);
+    if (strokeEndVert) strokeSeg(pt(u1, v, 0), pt(u1, v, zWall), 1.0);
+  };
+
+  // Right-facing lit vertical wall facet (+u normal, lighter Majapahit terracotta brick)
+  const drawRightFace = (
+    v0: number,
+    v1: number,
+    u: number,
+    strokeStartVert: boolean,
+    strokeEndVert: boolean,
+  ) => {
+    poly(
+      [pt(u, v0, 0), pt(u, v1, 0), pt(u, v1, zWall), pt(u, v0, zWall)],
+      PALETTE.terraLight,
+      null,
+    );
+    poly(
+      [
+        pt(u, v0, zWall * 0.45),
+        pt(u, v1, zWall * 0.45),
+        pt(u, v1, zWall * 0.56),
+        pt(u, v0, zWall * 0.56),
+      ],
+      PALETTE.terraMid,
+      null,
+    );
+    strokeSeg(pt(u, v0, 0), pt(u, v1, 0), 1.0);
+    if (strokeStartVert) strokeSeg(pt(u, v0, 0), pt(u, v0, zWall), 1.0);
+    if (strokeEndVert) strokeSeg(pt(u, v1, 0), pt(u, v1, zWall), 1.0);
+  };
+
+  // 2. Visible vertical faces drawn strictly back-to-front (back arms first, then front faces)
+  if (left && down) {
+    drawLeftFace(-eBack, -w, w, false, false);
+  }
+  if (up && right) {
+    drawRightFace(-eBack, -w, w, false, false);
+  }
+
+  if (!down) {
+    drawLeftFace(left ? -eBack : -uMin, right ? eFront : uMax, vMax, !left, !right);
+  }
+  if (!right) {
+    drawRightFace(up ? -eBack : -vMin, down ? eFront : vMax, uMax, !up, !down);
+  }
+
+  if (right && down) {
+    drawLeftFace(w, eFront, w, true, false);
+    drawRightFace(w, eFront, w, true, false);
+  }
+
+  // Unstroked seam cap fills keep arms watertight (covered by equal/taller front neighbor, solid step if taller)
+  if (right) {
+    poly(
+      [pt(eFront, -w, 0), pt(eFront, w, 0), pt(eFront, w, zWall), pt(eFront, -w, zWall)],
+      PALETTE.terraLight,
+      null,
+    );
+  }
+  if (down) {
+    poly(
+      [pt(-w, eFront, 0), pt(w, eFront, 0), pt(w, eFront, zWall), pt(-w, eFront, zWall)],
+      PALETTE.terraDark,
+      null,
+    );
+  }
+
+  // 3. Single unified flat walkway top (no roof, zero internal seam lines)
+  poly(
+    footprintVerts.map(([u, v]) => pt(u, v, zWall)),
+    PALETTE.terraBright,
+    null,
+  );
+
+  // Stroke only exterior top edges (skip connected seams)
+  ctx.save();
+  ctx.strokeStyle = OUTLINE;
+  ctx.lineWidth = 0.95;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  for (const edge of edges) {
+    if (edge.isSeam) continue;
+    const p1 = pt(edge.a[0], edge.a[1], zWall);
+    const p2 = pt(edge.b[0], edge.b[1], zWall);
+    ctx.beginPath();
+    ctx.moveTo(p1.x, p1.y);
+    ctx.lineTo(p2.x, p2.y);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // 4. Crenellations / merlons (gerigi) along the parapet top, sorted back-to-front
+  const merlons: { u0: number; u1: number; v0: number; v1: number; h: number }[] = [];
+
+  if (count === 0) {
+    // Isolated bastion: 4 corner merlons
+    const mOut = isolatedHalf - 0.04;
+    const mIn = 0.09;
+    merlons.push(
+      { u0: -mOut, u1: -mIn, v0: -mOut, v1: -mIn, h: merlonH },
+      { u0: mIn, u1: mOut, v0: -mOut, v1: -mIn, h: merlonH },
+      { u0: -mOut, u1: -mIn, v0: mIn, v1: mOut, h: merlonH },
+      { u0: mIn, u1: mOut, v0: mIn, v1: mOut, h: merlonH },
+    );
+  } else {
+    const armCross = 0.25;
+    const armStart = 0.46;
+    const armEnd = 0.84;
+
+    if (up) {
+      merlons.push({ u0: -armCross, u1: armCross, v0: -armEnd, v1: -armStart, h: merlonH });
+    }
+    if (down) {
+      merlons.push({ u0: -armCross, u1: armCross, v0: armStart, v1: armEnd, h: merlonH });
+    }
+    if (left) {
+      merlons.push({ u0: -armEnd, u1: -armStart, v0: -armCross, v1: armCross, h: merlonH });
+    }
+    if (right) {
+      merlons.push({ u0: armStart, u1: armEnd, v0: -armCross, v1: armCross, h: merlonH });
+    }
+
+    const isStraightU = left && right && !up && !down;
+    const isStraightV = up && down && !left && !right;
+
+    if (isStraightU) {
+      merlons.push({ u0: -0.19, u1: 0.19, v0: -armCross, v1: armCross, h: merlonH });
+    } else if (isStraightV) {
+      merlons.push({ u0: -armCross, u1: armCross, v0: -0.19, v1: 0.19, h: merlonH });
+    } else if (count === 1) {
+      const shiftU = left ? 0.05 : right ? -0.05 : 0;
+      const shiftV = up ? 0.05 : down ? -0.05 : 0;
+      merlons.push({
+        u0: -0.25 + shiftU,
+        u1: 0.25 + shiftU,
+        v0: -0.25 + shiftV,
+        v1: 0.25 + shiftV,
+        h: merlonH + 0.7,
+      });
+    } else {
+      // Corner, T-junction, or cross hub merlon
+      merlons.push({
+        u0: -0.26,
+        u1: 0.26,
+        v0: -0.26,
+        v1: 0.26,
+        h: merlonH + 0.9,
+      });
+    }
+  }
+
+  merlons.sort((a, b) => a.u0 + a.u1 + a.v0 + a.v1 - (b.u0 + b.u1 + b.v0 + b.v1));
+
+  for (const m of merlons) {
+    box(
+      m.u0,
+      m.u1,
+      m.v0,
+      m.v1,
+      zWall,
+      zWall + m.h,
+      PALETTE.terraDark,
+      PALETTE.terraLight,
       PALETTE.terraBright,
-      OUTLINE,
       0.8,
     );
   }
@@ -2140,16 +2566,612 @@ export function drawConstructionScaffold(
 }
 
 // =========================================================================
-// FLAT ISOMETRIC RESOURCE DEPOSIT RENDERER
+// FLAT ISOMETRIC RESOURCE DEPOSIT RENDERER (CLUSTERED + SEEDED VARIANTS)
 // =========================================================================
+
+interface DepositVariant {
+  silhouette: 0 | 1 | 2 | 3;
+  rotation: 0 | 1 | 2 | 3;
+  mirror: boolean;
+  scale: number;
+  heightScale: number;
+  offsetU: number;
+  offsetV: number;
+  r0: number;
+  r1: number;
+  r2: number;
+  r3: number;
+}
+
+const DEFAULT_DEPOSIT_NEIGHBORS: DepositClusterNeighbors = {
+  up: false,
+  down: false,
+  left: false,
+  right: false,
+  sameDepositUp: false,
+  sameDepositDown: false,
+  sameDepositLeft: false,
+  sameDepositRight: false,
+  upLeft: false,
+  upRight: false,
+  downLeft: false,
+  downRight: false,
+  connectedCount: 0,
+  sameDepositCount: 0,
+};
+
+function hashDepositSeedString(str: string): number {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function depositHashFloat(baseSeed: number, gx: number, gy: number, salt: number): number {
+  let h =
+    (baseSeed ^
+      Math.imul(gx + 17, 374761393) ^
+      Math.imul(gy + 31, 668265263) ^
+      Math.imul(salt + 1, 1442695041)) >>>
+    0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177) >>> 0;
+  h = (h ^ (h >>> 16)) >>> 0;
+  return h / 4294967296;
+}
+
+function computeDepositVariant(
+  nodeSeed: string,
+  gx: number,
+  gy: number,
+  type: NodeDepositType,
+): DepositVariant {
+  const baseSeed = hashDepositSeedString(`${nodeSeed}::${type}`);
+  const silhouette = (Math.floor(depositHashFloat(baseSeed, gx, gy, 1) * 4) % 4) as 0 | 1 | 2 | 3;
+  const rotation = (Math.floor(depositHashFloat(baseSeed, gx, gy, 2) * 4) % 4) as 0 | 1 | 2 | 3;
+  const mirror = depositHashFloat(baseSeed, gx, gy, 3) >= 0.5;
+  const scale = 0.9 + depositHashFloat(baseSeed, gx, gy, 4) * 0.2;
+  const heightScale = 0.91 + depositHashFloat(baseSeed, gx, gy, 5) * 0.21;
+  const offsetU = (depositHashFloat(baseSeed, gx, gy, 6) - 0.5) * 0.12;
+  const offsetV = (depositHashFloat(baseSeed, gx, gy, 7) - 0.5) * 0.12;
+  return {
+    silhouette,
+    rotation,
+    mirror,
+    scale,
+    heightScale,
+    offsetU,
+    offsetV,
+    r0: depositHashFloat(baseSeed, gx, gy, 11),
+    r1: depositHashFloat(baseSeed, gx, gy, 12),
+    r2: depositHashFloat(baseSeed, gx, gy, 13),
+    r3: depositHashFloat(baseSeed, gx, gy, 14),
+  };
+}
+
+interface DepositTransform {
+  mapPt: (u: number, v: number) => [number, number];
+  mapBox: (u0: number, u1: number, v0: number, v1: number) => [number, number, number, number];
+  axisRotated: boolean;
+  hs: number;
+  scale: number;
+}
+
+function createDepositTransform(
+  variant: DepositVariant,
+  neighbors: DepositClusterNeighbors,
+): DepositTransform {
+  const offU = neighbors.left || neighbors.right ? variant.offsetU * 0.35 : variant.offsetU;
+  const offV = neighbors.up || neighbors.down ? variant.offsetV * 0.35 : variant.offsetV;
+  const sc = variant.scale;
+
+  const mapPt = (u: number, v: number): [number, number] => {
+    const lu = (variant.mirror ? -u : u) * sc;
+    const lv = v * sc;
+    let ru: number;
+    let rv: number;
+    switch (variant.rotation) {
+      case 1:
+        ru = -lv;
+        rv = lu;
+        break;
+      case 2:
+        ru = -lu;
+        rv = -lv;
+        break;
+      case 3:
+        ru = lv;
+        rv = -lu;
+        break;
+      default:
+        ru = lu;
+        rv = lv;
+        break;
+    }
+    return [
+      Math.max(-0.92, Math.min(0.92, ru + offU)),
+      Math.max(-0.92, Math.min(0.92, rv + offV)),
+    ];
+  };
+
+  const mapBox = (
+    u0: number,
+    u1: number,
+    v0: number,
+    v1: number,
+  ): [number, number, number, number] => {
+    const [a0, b0] = mapPt(u0, v0);
+    const [a1, b1] = mapPt(u1, v1);
+    return [Math.min(a0, a1), Math.max(a0, a1), Math.min(b0, b1), Math.max(b0, b1)];
+  };
+
+  return {
+    mapPt,
+    mapBox,
+    axisRotated: variant.rotation % 2 === 1,
+    hs: variant.heightScale,
+    scale: sc,
+  };
+}
+
+interface ClusterPatchEdge {
+  a: [number, number];
+  b: [number, number];
+  isSeam: boolean;
+}
+
+/**
+ * Draws an isometric ground patch that extends seamlessly to ±1.015 on connected sides
+ * (omitting interior seam outlines) and pulls inward with organic chamfers on exposed sides.
+ */
+function drawClusterBasePatch(
+  ctx: CanvasRenderingContext2D,
+  iso: IsoHelper,
+  sides: { up: boolean; down: boolean; left: boolean; right: boolean },
+  inset: number,
+  chamfer: number,
+  fill: string,
+  stroke: string | null,
+  lineWidth = 0.85,
+  z = 0,
+) {
+  const { pt, poly } = iso;
+  const reach = 1.015;
+  const uMin = sides.left ? -reach : -inset;
+  const uMax = sides.right ? reach : inset;
+  const vMin = sides.up ? -reach : -inset;
+  const vMax = sides.down ? reach : inset;
+  const ch = Math.min(chamfer, inset * 0.35);
+
+  const chTL = !sides.up && !sides.left ? ch : 0;
+  const chTR = !sides.up && !sides.right ? ch : 0;
+  const chBR = !sides.down && !sides.right ? ch : 0;
+  const chBL = !sides.down && !sides.left ? ch : 0;
+
+  const edges: ClusterPatchEdge[] = [];
+  const pushEdge = (a: [number, number], b: [number, number], isSeam: boolean) => {
+    if (Math.abs(a[0] - b[0]) < 1e-4 && Math.abs(a[1] - b[1]) < 1e-4) return;
+    edges.push({ a, b, isSeam });
+  };
+
+  // Top (-v) edge
+  pushEdge([uMin + chTL, vMin], [uMax - chTR, vMin], sides.up);
+  // Top-right corner bevel
+  if (chTR > 0) pushEdge([uMax - chTR, vMin], [uMax, vMin + chTR], false);
+  // Right (+u) edge
+  pushEdge([uMax, vMin + chTR], [uMax, vMax - chBR], sides.right);
+  // Bottom-right corner bevel
+  if (chBR > 0) pushEdge([uMax, vMax - chBR], [uMax - chBR, vMax], false);
+  // Bottom (+v) edge
+  pushEdge([uMax - chBR, vMax], [uMin + chBL, vMax], sides.down);
+  // Bottom-left corner bevel
+  if (chBL > 0) pushEdge([uMin + chBL, vMax], [uMin, vMax - chBL], false);
+  // Left (-u) edge
+  pushEdge([uMin, vMax - chBL], [uMin, vMin + chTL], sides.left);
+  // Top-left corner bevel
+  if (chTL > 0) pushEdge([uMin, vMin + chTL], [uMin + chTL, vMin], false);
+
+  const pts = edges.map((e) => pt(e.a[0], e.a[1], z));
+  poly(pts, fill, null);
+
+  if (stroke && lineWidth > 0) {
+    ctx.save();
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = lineWidth;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (const e of edges) {
+      if (e.isSeam) continue;
+      const p1 = pt(e.a[0], e.a[1], z);
+      const p2 = pt(e.b[0], e.b[1], z);
+      ctx.beginPath();
+      ctx.moveTo(p1.x, p1.y);
+      ctx.lineTo(p2.x, p2.y);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+}
+
+interface DepositDrawItem {
+  depth: number;
+  draw: () => void;
+}
+
+function drawDepositTeakTree(
+  iso: IsoHelper,
+  u: number,
+  v: number,
+  height: number,
+  canopyW: number,
+  tiered = false,
+) {
+  const { pt, poly, box } = iso;
+  const trunkHalf = Math.max(0.06, Math.min(0.11, canopyW * 0.011));
+  const trunkH = height * 0.34;
+  box(
+    u - trunkHalf,
+    u + trunkHalf,
+    v - trunkHalf,
+    v + trunkHalf,
+    0,
+    trunkH,
+    PALETTE.timberDark,
+    PALETTE.woodDark,
+    null,
+    0.72,
+  );
+  const tBase = pt(u, v, 0);
+
+  // Lower tier crown
+  const lowerTop = tiered ? height * 0.78 : height;
+  const lowerBase = trunkH * 0.72;
+  poly(
+    [
+      { x: tBase.x, y: tBase.y - lowerTop },
+      { x: tBase.x + canopyW, y: tBase.y - lowerBase - 2.2 },
+      { x: tBase.x, y: tBase.y - lowerBase },
+      { x: tBase.x - canopyW, y: tBase.y - lowerBase - 2.2 },
+    ],
+    '#14532d',
+    OUTLINE,
+    0.82,
+  );
+  poly(
+    [
+      { x: tBase.x, y: tBase.y - lowerTop },
+      { x: tBase.x + canopyW, y: tBase.y - lowerBase - 2.2 },
+      { x: tBase.x, y: tBase.y - lowerBase },
+    ],
+    '#22c55e',
+    OUTLINE,
+    0.72,
+  );
+
+  if (tiered) {
+    const upperW = canopyW * 0.72;
+    const upperBase = height * 0.48;
+    poly(
+      [
+        { x: tBase.x, y: tBase.y - height },
+        { x: tBase.x + upperW, y: tBase.y - upperBase - 1.6 },
+        { x: tBase.x, y: tBase.y - upperBase },
+        { x: tBase.x - upperW, y: tBase.y - upperBase - 1.6 },
+      ],
+      '#166534',
+      OUTLINE,
+      0.8,
+    );
+    poly(
+      [
+        { x: tBase.x, y: tBase.y - height },
+        { x: tBase.x + upperW, y: tBase.y - upperBase - 1.6 },
+        { x: tBase.x, y: tBase.y - upperBase },
+      ],
+      '#4ade80',
+      OUTLINE,
+      0.7,
+    );
+  }
+}
+
+function drawDepositStump(ctx: CanvasRenderingContext2D, iso: IsoHelper, u: number, v: number, r = 3.1, h = 3.4) {
+  const { pt, poly } = iso;
+  const b = pt(u, v, 0);
+  poly(
+    [
+      { x: b.x - r, y: b.y },
+      { x: b.x, y: b.y + r * 0.45 },
+      { x: b.x, y: b.y - h + r * 0.45 },
+      { x: b.x - r, y: b.y - h },
+    ],
+    PALETTE.timberDark,
+    OUTLINE,
+    0.75,
+  );
+  poly(
+    [
+      { x: b.x, y: b.y + r * 0.45 },
+      { x: b.x + r, y: b.y },
+      { x: b.x + r, y: b.y - h },
+      { x: b.x, y: b.y - h + r * 0.45 },
+    ],
+    PALETTE.woodMid,
+    OUTLINE,
+    0.75,
+  );
+  ctx.save();
+  ctx.fillStyle = PALETTE.woodPale;
+  ctx.strokeStyle = OUTLINE;
+  ctx.lineWidth = 0.78;
+  ctx.beginPath();
+  ctx.ellipse(b.x, b.y - h, r, r * 0.48, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = PALETTE.woodLight;
+  ctx.beginPath();
+  ctx.ellipse(b.x, b.y - h, r * 0.44, r * 0.21, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawDepositRiceSheaf(
+  iso: IsoHelper,
+  u: number,
+  v: number,
+  hScale = 1,
+  wScale = 1,
+) {
+  const { pt, poly } = iso;
+  const b = pt(u, v, 0);
+  const w = 4.2 * wScale;
+  const h = 12.2 * hScale;
+  // Shaded left half
+  poly(
+    [
+      { x: b.x - w, y: b.y + 0.4 },
+      { x: b.x - w * 0.62, y: b.y - h * 0.43 },
+      { x: b.x - w * 1.04, y: b.y - h * 0.85 },
+      { x: b.x, y: b.y - h },
+      { x: b.x, y: b.y + 0.7 },
+    ],
+    '#ca8a04',
+    OUTLINE,
+    0.78,
+  );
+  // Lit right half
+  poly(
+    [
+      { x: b.x, y: b.y + 0.7 },
+      { x: b.x, y: b.y - h },
+      { x: b.x + w * 1.04, y: b.y - h * 0.85 },
+      { x: b.x + w * 0.62, y: b.y - h * 0.43 },
+      { x: b.x + w, y: b.y + 0.4 },
+    ],
+    '#facc15',
+    OUTLINE,
+    0.78,
+  );
+  // Waist tie band
+  poly(
+    [
+      { x: b.x - w * 0.68, y: b.y - h * 0.36 },
+      { x: b.x + w * 0.68, y: b.y - h * 0.36 },
+      { x: b.x + w * 0.64, y: b.y - h * 0.49 },
+      { x: b.x - w * 0.64, y: b.y - h * 0.49 },
+    ],
+    '#b45309',
+    null,
+  );
+}
+
+function drawDepositHarvestBasket(iso: IsoHelper, u: number, v: number, hScale = 1) {
+  const { pt, poly } = iso;
+  const b = pt(u, v, 0);
+  const rx = 4.4 * hScale;
+  const h = 5.4 * hScale;
+  // Left shaded weave
+  poly(
+    [
+      { x: b.x - rx * 0.8, y: b.y },
+      { x: b.x, y: b.y + rx * 0.42 },
+      { x: b.x, y: b.y - h + rx * 0.45 },
+      { x: b.x - rx, y: b.y - h },
+    ],
+    PALETTE.thatchDark,
+    OUTLINE,
+    0.78,
+  );
+  // Right lit weave
+  poly(
+    [
+      { x: b.x, y: b.y + rx * 0.42 },
+      { x: b.x + rx * 0.8, y: b.y },
+      { x: b.x + rx, y: b.y - h },
+      { x: b.x, y: b.y - h + rx * 0.45 },
+    ],
+    PALETTE.thatchLight,
+    OUTLINE,
+    0.78,
+  );
+  // Heaped golden rice grain mound on top
+  poly(
+    [
+      { x: b.x - rx * 0.92, y: b.y - h },
+      { x: b.x, y: b.y - h - 3.6 * hScale },
+      { x: b.x + rx * 0.92, y: b.y - h },
+      { x: b.x, y: b.y - h + rx * 0.42 },
+    ],
+    '#facc15',
+    OUTLINE,
+    0.72,
+  );
+}
+
+interface RockPalette {
+  backLeft: string;
+  backRight: string;
+  frontLeft: string;
+  frontRight: string;
+  top: string;
+}
+
+const STONE_PRIMARY_PALETTE: RockPalette = {
+  backLeft: '#475569',
+  backRight: '#64748b',
+  frontLeft: '#64748b',
+  frontRight: '#94a3b8',
+  top: '#cbd5e1',
+};
+
+const STONE_SECONDARY_PALETTE: RockPalette = {
+  backLeft: '#57534e',
+  backRight: '#78716c',
+  frontLeft: '#5f5b55',
+  frontRight: '#a8a29e',
+  top: '#d6d3d1',
+};
+
+const IRON_ROCK_PALETTE: RockPalette = {
+  backLeft: '#292524',
+  backRight: '#44403c',
+  frontLeft: '#3f3f46',
+  frontRight: '#52525b',
+  top: '#71717a',
+};
+
+const IRON_ROCK_DARK_PALETTE: RockPalette = {
+  backLeft: '#1c1917',
+  backRight: '#363230',
+  frontLeft: '#333136',
+  frontRight: '#4a474f',
+  top: '#64626b',
+};
+
+function drawFacetedRock(
+  iso: IsoHelper,
+  u0: number,
+  u1: number,
+  v0: number,
+  v1: number,
+  z0: number,
+  z1: number,
+  palette: RockPalette,
+  taper = 0.24,
+  leanU = 0.03,
+  leanV = -0.02,
+) {
+  const a0 = Math.min(u0, u1);
+  const a1 = Math.max(u0, u1);
+  const b0 = Math.min(v0, v1);
+  const b1 = Math.max(v0, v1);
+  const du = (a1 - a0) * taper;
+  const dv = (b1 - b0) * taper;
+  drawTruncatedPyramid(
+    iso,
+    a0,
+    a1,
+    b0,
+    b1,
+    a0 + du + leanU,
+    a1 - du + leanU,
+    b0 + dv + leanV,
+    b1 - dv + leanV,
+    z0,
+    z1,
+    palette.backLeft,
+    palette.backRight,
+    palette.frontLeft,
+    palette.frontRight,
+    palette.top,
+  );
+}
+
+function drawDepositSpiceBush(
+  ctx: CanvasRenderingContext2D,
+  iso: IsoHelper,
+  u: number,
+  v: number,
+  r: number,
+  h: number,
+  seedOffset: number,
+) {
+  const { pt, poly } = iso;
+  const base = pt(u, v, 0.8);
+  const cx = base.x;
+  const cy = base.y - h * 0.48;
+  const rx = r * 1.1;
+  const ry = r * 0.78;
+
+  // Faceted hexagonal emerald bush body (shaded left + lit right + bright crown)
+  poly(
+    [
+      { x: cx - rx, y: cy + ry * 0.28 },
+      { x: cx - rx * 0.62, y: cy - ry * 0.78 },
+      { x: cx, y: cy - ry * 1.05 },
+      { x: cx, y: cy + ry * 0.74 },
+      { x: cx - rx * 0.7, y: cy + ry * 0.68 },
+    ],
+    '#065f46',
+    OUTLINE,
+    0.82,
+  );
+  poly(
+    [
+      { x: cx, y: cy + ry * 0.74 },
+      { x: cx, y: cy - ry * 1.05 },
+      { x: cx + rx * 0.68, y: cy - ry * 0.76 },
+      { x: cx + rx, y: cy + ry * 0.24 },
+      { x: cx + rx * 0.68, y: cy + ry * 0.66 },
+    ],
+    '#10b981',
+    OUTLINE,
+    0.82,
+  );
+  // Upper crown facet highlight
+  poly(
+    [
+      { x: cx - rx * 0.44, y: cy - ry * 0.36 },
+      { x: cx, y: cy - ry * 0.96 },
+      { x: cx + rx * 0.56, y: cy - ry * 0.42 },
+      { x: cx + rx * 0.08, y: cy - ry * 0.04 },
+    ],
+    '#34d399',
+    null,
+  );
+
+  // Crimson clove & golden nutmeg blossom diamonds
+  const dots: [number, number, string][] = [
+    [-rx * 0.42, -ry * 0.08 + seedOffset * 1.2, '#f43f5e'],
+    [rx * 0.38, -ry * 0.26 - seedOffset * 1.0, '#facc15'],
+    [rx * 0.04, -ry * 0.62, '#fb7185'],
+    [rx * 0.46, ry * 0.18, '#f59e0b'],
+  ];
+  for (const [dx, dy, col] of dots) {
+    const px = cx + dx;
+    const py = cy + dy;
+    const d = Math.max(1.2, r * 0.25);
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    ctx.moveTo(px, py - d);
+    ctx.lineTo(px + d, py);
+    ctx.lineTo(px, py + d);
+    ctx.lineTo(px - d, py);
+    ctx.closePath();
+    ctx.fill();
+  }
+}
+
 export function drawResourceDeposit(
   ctx: CanvasRenderingContext2D,
-  deposit: Pick<NodeResourceDeposit, 'type' | 'quantity'>,
+  deposit: Pick<NodeResourceDeposit, 'type' | 'quantity'> &
+    Partial<Pick<NodeResourceDeposit, 'gx' | 'gy'>>,
   centerX: number,
   centerY: number,
   tileW: number,
   tileH: number,
-  options?: { isSelected?: boolean; isHovered?: boolean },
+  options?: DrawResourceDepositOptions,
 ): void {
   const scale = tileW / 50;
   ctx.save();
@@ -2159,247 +3181,737 @@ export function drawResourceDeposit(
   const iso = createIsoHelper(ctx, 0, 0, 50, (tileH / tileW) * 50, 1, 1);
   const { pt, poly, box } = iso;
 
-  // Highlight ring when selected or hovered
-  if (options?.isSelected || options?.isHovered) {
+  const gx = deposit.gx ?? 0;
+  const gy = deposit.gy ?? 0;
+  const neighbors = options?.clusterNeighbors ?? DEFAULT_DEPOSIT_NEIGHBORS;
+  const variant = computeDepositVariant(options?.nodeSeed ?? 'mandala-node', gx, gy, deposit.type);
+  const tx = createDepositTransform(variant, neighbors);
+  const drawQueue: DepositDrawItem[] = [];
+
+  const drawHoverOrSelectRing = () => {
+    if (!options?.isSelected && !options?.isHovered) return;
     poly(
       [pt(-0.92, -0.92), pt(0.92, -0.92), pt(0.92, 0.92), pt(-0.92, 0.92)],
-      options.isSelected ? 'rgba(253, 224, 71, 0.28)' : 'rgba(253, 224, 71, 0.16)',
-      options.isSelected ? '#fde047' : 'rgba(253, 224, 71, 0.72)',
-      options.isSelected ? 1.7 : 1.15,
+      options.isSelected ? 'rgba(253, 224, 71, 0.26)' : 'rgba(253, 224, 71, 0.15)',
+      options.isSelected ? '#fde047' : 'rgba(253, 224, 71, 0.78)',
+      options.isSelected ? 1.7 : 1.2,
     );
-  }
+  };
 
-  iso.shadow(0.68, 0.58, 1.5);
+  // Subtle shadow only on isolated or edge-exposed deposits so interior cluster tiles merge cleanly
+  const drawSoftShadow = (rx = 0.66, ry = 0.56) => {
+    if (neighbors.connectedCount >= 4) return;
+    const shrink = 1 - neighbors.connectedCount * 0.06;
+    iso.shadow(rx * shrink, ry * shrink, 1.4);
+  };
 
   switch (deposit.type) {
     case 'kayu': {
-      // Rich timber grove: stacked cut logs + lush twin teak pines
-      drawIsoLog(ctx, iso, -0.58, 0.45, 0.42, 2.2, 2.5);
-      drawIsoLog(ctx, iso, -0.52, 0.5, 0.16, 2.2, 2.4);
-      drawIsoLog(ctx, iso, -0.46, 0.44, 0.28, 5.2, 2.3);
-      // Tall rich timber tree behind logs
-      const tBase = pt(-0.24, -0.35, 0);
-      box(-0.34, -0.14, -0.45, -0.25, 0, 7.5, PALETTE.timberDark, PALETTE.woodDark, null, 0.75);
-      poly(
-        [
-          { x: tBase.x, y: tBase.y - 22 },
-          { x: tBase.x + 8.5, y: tBase.y - 7.5 },
-          { x: tBase.x, y: tBase.y - 5.2 },
-          { x: tBase.x - 8.5, y: tBase.y - 7.5 },
-        ],
-        '#14532d',
-        OUTLINE,
-        0.85,
+      // 1. Seam-free connected deep forest floor / moss patch
+      drawClusterBasePatch(
+        ctx,
+        iso,
+        neighbors,
+        0.78,
+        0.18,
+        'rgba(27, 74, 41, 0.74)',
+        neighbors.connectedCount >= 4 ? null : 'rgba(20, 53, 30, 0.72)',
+        0.78,
       );
-      poly(
-        [
-          { x: tBase.x, y: tBase.y - 22 },
-          { x: tBase.x + 8.5, y: tBase.y - 7.5 },
-          { x: tBase.x, y: tBase.y - 5.2 },
-        ],
-        '#22c55e',
-        OUTLINE,
-        0.75,
-      );
+      drawHoverOrSelectRing();
+      drawSoftShadow(0.68, 0.56);
+
+      const logAxis: 'u' | 'v' = tx.axisRotated ? 'v' : 'u';
+      const pushLog = (
+        a0: number,
+        a1: number,
+        cross: number,
+        zCenter: number,
+        radius: number,
+      ) => {
+        const [uMid, vMid] = tx.mapPt((a0 + a1) / 2, cross);
+        const span = Math.abs(a1 - a0) * 0.5 * tx.scale;
+        const clampedSpan = Math.min(0.46, span);
+        const cPos = logAxis === 'u' ? vMid : uMid;
+        const mPos = logAxis === 'u' ? uMid : vMid;
+        drawQueue.push({
+          depth: uMid + vMid + zCenter * 0.14,
+          draw: () =>
+            drawIsoLogOriented(
+              ctx,
+              iso,
+              logAxis,
+              mPos - clampedSpan,
+              mPos + clampedSpan,
+              cPos,
+              zCenter,
+              radius * (0.94 + (tx.scale - 0.9) * 0.4),
+            ),
+        });
+      };
+
+      const pushTree = (u: number, v: number, h: number, w: number, tiered = false) => {
+        const [tu, tv] = tx.mapPt(u, v);
+        drawQueue.push({
+          depth: tu + tv,
+          draw: () => drawDepositTeakTree(iso, tu, tv, h * tx.hs, w * tx.scale, tiered),
+        });
+      };
+
+      const pushStump = (u: number, v: number, r = 3.0, h = 3.2) => {
+        const [su, sv] = tx.mapPt(u, v);
+        drawQueue.push({
+          depth: su + sv,
+          draw: () => drawDepositStump(ctx, iso, su, sv, r * tx.scale, h * tx.hs),
+        });
+      };
+
+      // 2. Four distinct seeded timber silhouettes
+      if (variant.silhouette === 0) {
+        // Stacked cut log pyramid + tall tiered teak tree behind
+        pushLog(-0.56, 0.44, 0.42, 2.2, 2.45);
+        pushLog(-0.5, 0.48, 0.14, 2.2, 2.35);
+        pushLog(-0.44, 0.42, 0.28, 5.1, 2.25);
+        pushTree(-0.24, -0.34, 22.5, 8.4, true);
+      } else if (variant.silhouette === 1) {
+        // Twin staggered teak grove + cut stump + 2 felled logs
+        pushTree(-0.34, -0.34, 21.5, 7.8, true);
+        pushTree(0.32, -0.26, 16.5, 6.4, false);
+        pushStump(-0.32, 0.34, 3.1, 3.3);
+        pushLog(-0.08, 0.62, 0.36, 2.1, 2.25);
+        pushLog(-0.04, 0.56, 0.12, 2.1, 2.15);
+      } else if (variant.silhouette === 2) {
+        // Wide lumber yard log pile (4 logs) + slender young teak
+        pushLog(-0.58, 0.52, 0.46, 2.1, 2.3);
+        pushLog(-0.58, 0.52, 0.18, 2.1, 2.3);
+        pushLog(-0.54, 0.48, -0.08, 2.1, 2.2);
+        pushLog(-0.48, 0.44, 0.31, 4.9, 2.15);
+        pushTree(-0.34, -0.44, 18.0, 6.8, false);
+      } else {
+        // Dense 3-tree compact timber stand + small 2-log bundle
+        pushTree(-0.36, -0.38, 20.5, 7.2, true);
+        pushTree(0.28, -0.32, 17.5, 6.5, false);
+        pushTree(-0.42, 0.22, 14.5, 5.6, false);
+        pushLog(-0.1, 0.54, 0.42, 2.0, 2.15);
+        pushLog(-0.06, 0.48, 0.2, 2.0, 2.05);
+      }
+
+      // 3. Render-time cluster edge blending (trees/saplings/logs bridging toward forest or kayu neighbors)
+      const kayuEdges: {
+        active: boolean;
+        sameDep: boolean;
+        u: number;
+        v: number;
+        h: number;
+      }[] = [
+        { active: neighbors.up, sameDep: neighbors.sameDepositUp, u: -0.18 + variant.r0 * 0.36, v: -0.82, h: 12.5 },
+        { active: neighbors.down, sameDep: neighbors.sameDepositDown, u: -0.18 + variant.r1 * 0.36, v: 0.82, h: 11.5 },
+        { active: neighbors.left, sameDep: neighbors.sameDepositLeft, u: -0.82, v: -0.18 + variant.r2 * 0.36, h: 12.0 },
+        { active: neighbors.right, sameDep: neighbors.sameDepositRight, u: 0.82, v: -0.18 + variant.r3 * 0.36, h: 11.5 },
+      ];
+      for (const edge of kayuEdges) {
+        if (!edge.active) continue;
+        drawQueue.push({
+          depth: edge.u + edge.v,
+          draw: () => {
+            if (edge.sameDep) {
+              drawDepositTeakTree(iso, edge.u, edge.v, edge.h * 1.15, 5.4, false);
+            } else {
+              // Low edge sapling blending into surrounding Hutan tiles
+              drawDepositTeakTree(iso, edge.u, edge.v, edge.h * 0.88, 4.4, false);
+            }
+          },
+        });
+      }
       break;
     }
 
     case 'pangan': {
-      // Golden fertile harvest plot + 3 golden wheat/rice sheaves
-      poly(
-        [pt(-0.76, -0.76), pt(0.76, -0.76), pt(0.76, 0.76), pt(-0.76, 0.76)],
+      // 1. Connected terraced paddy / fertile field base (unconnected edges have warm earth bund rim)
+      drawClusterBasePatch(
+        ctx,
+        iso,
+        neighbors,
+        0.8,
+        0.14,
         '#8b6e35',
-        '#5c461f',
-        0.85,
+        neighbors.connectedCount >= 4 ? null : '#5c461f',
+        0.82,
       );
-      poly(
-        [pt(-0.64, -0.64), pt(0.64, -0.64), pt(0.64, 0.64), pt(-0.64, 0.64)],
-        '#65a30d',
+      drawClusterBasePatch(
+        ctx,
+        iso,
+        neighbors,
+        0.67,
+        0.1,
+        '#6aa818',
         null,
+        0,
       );
-      const sheaves: [number, number][] = [
-        [-0.32, -0.22],
-        [0.3, -0.18],
-        [0.02, 0.3],
+
+      // Subtle crop furrow lines aligned with rotation, extending across connected seams
+      ctx.save();
+      ctx.strokeStyle = 'rgba(71, 117, 18, 0.56)';
+      ctx.lineWidth = 1.0;
+      ctx.lineCap = 'round';
+      const furrowSteps = [-0.42, -0.14, 0.14, 0.42];
+      for (const f of furrowSteps) {
+        const p1 = tx.axisRotated
+          ? pt(f, neighbors.up ? -0.96 : -0.62, 0.2)
+          : pt(neighbors.left ? -0.96 : -0.62, f, 0.2);
+        const p2 = tx.axisRotated
+          ? pt(f, neighbors.down ? 0.96 : 0.62, 0.2)
+          : pt(neighbors.right ? 0.96 : 0.62, f, 0.2);
+        ctx.beginPath();
+        ctx.moveTo(p1.x, p1.y);
+        ctx.lineTo(p2.x, p2.y);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      drawHoverOrSelectRing();
+
+      const pushSheaf = (u: number, v: number, hSc = 1, wSc = 1) => {
+        const [su, sv] = tx.mapPt(u, v);
+        drawQueue.push({
+          depth: su + sv,
+          draw: () => drawDepositRiceSheaf(iso, su, sv, hSc * tx.hs, wSc * tx.scale),
+        });
+      };
+
+      const pushBasket = (u: number, v: number, hSc = 1) => {
+        const [bu, bv] = tx.mapPt(u, v);
+        drawQueue.push({
+          depth: bu + bv,
+          draw: () => drawDepositHarvestBasket(iso, bu, bv, hSc * tx.scale),
+        });
+      };
+
+      // 2. Four distinct seeded harvest / crop store silhouettes
+      if (variant.silhouette === 0) {
+        // Classic trio of bound golden rice sheaves
+        pushSheaf(-0.34, -0.24, 1.04, 1.0);
+        pushSheaf(0.32, -0.18, 0.94, 0.96);
+        pushSheaf(0.02, 0.32, 1.0, 1.02);
+      } else if (variant.silhouette === 1) {
+        // Dense sheaves + two woven harvest baskets overflowing with golden grain
+        pushSheaf(-0.34, -0.32, 1.02, 0.96);
+        pushSheaf(0.24, -0.34, 0.92, 0.92);
+        pushBasket(-0.22, 0.3, 1.05);
+        pushBasket(0.32, 0.24, 0.92);
+      } else if (variant.silhouette === 2) {
+        // Miniature thatched harvest store / drying rick + 2 flanking sheaves
+        const [u0, u1, v0, v1] = tx.mapBox(-0.44, 0.24, -0.44, 0.14);
+        const midU = (u0 + u1) / 2;
+        const midV = (v0 + v1) / 2;
+        const rackH = 10.5 * tx.hs;
+        drawQueue.push({
+          depth: midU + midV,
+          draw: () => {
+            // Short stilt base
+            box(u0 + 0.06, u1 - 0.06, v0 + 0.06, v1 - 0.06, 0, 3.0, PALETTE.woodDark, PALETTE.woodMid, null, 0.72);
+            // Sloped golden thatch roof over stored grain
+            drawTruncatedPyramid(
+              iso,
+              u0,
+              u1,
+              v0,
+              v1,
+              u0 + (u1 - u0) * 0.24,
+              u1 - (u1 - u0) * 0.24,
+              v0 + (v1 - v0) * 0.24,
+              v1 - (v1 - v0) * 0.24,
+              2.8,
+              rackH,
+              PALETTE.thatchDark,
+              PALETTE.thatchMid,
+              PALETTE.thatchDark,
+              PALETTE.thatchLight,
+              '#eab308',
+            );
+          },
+        });
+        pushSheaf(0.42, 0.3, 0.88, 0.9);
+        pushSheaf(-0.24, 0.42, 0.84, 0.88);
+      } else {
+        // Lush 4-cluster harvest patch of varied rice sheaves
+        pushSheaf(-0.38, -0.34, 0.94, 0.9);
+        pushSheaf(0.34, -0.3, 1.04, 0.95);
+        pushSheaf(-0.24, 0.28, 0.88, 0.88);
+        pushSheaf(0.36, 0.34, 0.96, 0.92);
+      }
+
+      // 3. Cluster edge blending: golden crop tufts extending toward adjacent T/L tiles or pangan deposits
+      const panganEdges: { active: boolean; sameDep: boolean; u: number; v: number }[] = [
+        { active: neighbors.up, sameDep: neighbors.sameDepositUp, u: -0.15 + variant.r0 * 0.3, v: -0.82 },
+        { active: neighbors.down, sameDep: neighbors.sameDepositDown, u: -0.15 + variant.r1 * 0.3, v: 0.82 },
+        { active: neighbors.left, sameDep: neighbors.sameDepositLeft, u: -0.82, v: -0.15 + variant.r2 * 0.3 },
+        { active: neighbors.right, sameDep: neighbors.sameDepositRight, u: 0.82, v: -0.15 + variant.r3 * 0.3 },
       ];
-      for (const [su, sv] of sheaves) {
-        const b = pt(su, sv, 0);
-        poly(
-          [
-            { x: b.x - 4.2, y: b.y + 0.5 },
-            { x: b.x - 2.6, y: b.y - 5.2 },
-            { x: b.x - 4.4, y: b.y - 10.5 },
-            { x: b.x, y: b.y - 12.2 },
-            { x: b.x + 4.4, y: b.y - 10.5 },
-            { x: b.x + 2.6, y: b.y - 5.2 },
-            { x: b.x + 4.2, y: b.y + 0.5 },
-          ],
-          '#eab308',
-          OUTLINE,
-          0.8,
-        );
-        // Waist tie band
-        poly(
-          [
-            { x: b.x - 2.9, y: b.y - 4.4 },
-            { x: b.x + 2.9, y: b.y - 4.4 },
-            { x: b.x + 2.7, y: b.y - 6.0 },
-            { x: b.x - 2.7, y: b.y - 6.0 },
-          ],
-          '#b45309',
-          null,
-        );
+      for (const edge of panganEdges) {
+        if (!edge.active) continue;
+        drawQueue.push({
+          depth: edge.u + edge.v,
+          draw: () =>
+            drawDepositRiceSheaf(
+              iso,
+              edge.u,
+              edge.v,
+              edge.sameDep ? 0.72 : 0.54,
+              edge.sameDep ? 0.78 : 0.64,
+            ),
+        });
       }
       break;
     }
 
     case 'batu': {
-      // Faceted isometric limestone / andesite quarry boulders
-      drawTruncatedPyramid(
+      // 1. Seam-free connected rocky talus / highland quarry apron
+      drawClusterBasePatch(
+        ctx,
         iso,
-        -0.68,
-        0.24,
-        -0.58,
-        0.34,
-        -0.36,
-        0.06,
-        -0.32,
-        0.08,
-        0,
-        13.5,
-        '#475569',
-        '#64748b',
-        '#64748b',
-        '#94a3b8',
-        '#cbd5e1',
+        neighbors,
+        0.8,
+        0.18,
+        'rgba(126, 118, 108, 0.78)',
+        neighbors.connectedCount >= 4 ? null : 'rgba(71, 65, 58, 0.72)',
+        0.8,
       );
-      drawTruncatedPyramid(
-        iso,
-        0.02,
-        0.72,
-        -0.06,
-        0.64,
-        0.2,
-        0.54,
-        0.12,
-        0.46,
-        0,
-        8.5,
-        '#475569',
-        '#64748b',
-        '#57534e',
-        '#a8a29e',
-        '#d6d3d1',
-      );
+      drawHoverOrSelectRing();
+      drawSoftShadow(0.7, 0.58);
+
+      const pushRock = (
+        u0: number,
+        u1: number,
+        v0: number,
+        v1: number,
+        h: number,
+        palette: RockPalette,
+        taper = 0.24,
+      ) => {
+        const [ru0, ru1, rv0, rv1] = tx.mapBox(u0, u1, v0, v1);
+        drawQueue.push({
+          depth: (ru0 + ru1) / 2 + (rv0 + rv1) / 2,
+          draw: () =>
+            drawFacetedRock(iso, ru0, ru1, rv0, rv1, 0, h * tx.hs, palette, taper),
+        });
+      };
+
+      // 2. Four distinct seeded limestone/andesite rock-pile silhouettes
+      if (variant.silhouette === 0) {
+        // Main commanding boulder + stepped shoulder rock + low scree wedge
+        pushRock(-0.68, 0.22, -0.58, 0.34, 13.8, STONE_PRIMARY_PALETTE, 0.28);
+        pushRock(0.02, 0.72, -0.06, 0.64, 8.6, STONE_SECONDARY_PALETTE, 0.24);
+        pushRock(-0.54, -0.06, 0.28, 0.68, 4.6, STONE_SECONDARY_PALETTE, 0.2);
+      } else if (variant.silhouette === 1) {
+        // Triangular 3-boulder quarry massif
+        pushRock(-0.56, 0.32, -0.64, 0.14, 14.2, STONE_PRIMARY_PALETTE, 0.3);
+        pushRock(-0.66, -0.02, 0.04, 0.64, 9.0, STONE_SECONDARY_PALETTE, 0.24);
+        pushRock(0.06, 0.7, -0.14, 0.52, 10.2, STONE_PRIMARY_PALETTE, 0.26);
+      } else if (variant.silhouette === 2) {
+        // Wide flat-topped limestone shelf + 2 angular fractured quarry blocks
+        pushRock(-0.66, 0.44, -0.52, 0.24, 10.6, STONE_PRIMARY_PALETTE, 0.18);
+        pushRock(-0.34, 0.26, 0.16, 0.68, 6.4, STONE_SECONDARY_PALETTE, 0.22);
+        pushRock(0.28, 0.72, -0.12, 0.36, 7.6, STONE_SECONDARY_PALETTE, 0.25);
+      } else {
+        // Twin angular limestone crags + low central rock saddle
+        pushRock(-0.66, -0.02, -0.54, 0.22, 13.2, STONE_PRIMARY_PALETTE, 0.32);
+        pushRock(0.0, 0.66, -0.22, 0.54, 11.4, STONE_SECONDARY_PALETTE, 0.3);
+        pushRock(-0.36, 0.28, 0.14, 0.66, 5.4, STONE_PRIMARY_PALETTE, 0.22);
+      }
+
+      // 3. Cluster edge blending: stepped rock buttresses / scree spurs toward adjacent B tiles or batu deposits
+      const batuEdges: {
+        active: boolean;
+        sameDep: boolean;
+        u0: number;
+        u1: number;
+        v0: number;
+        v1: number;
+      }[] = [
+        { active: neighbors.up, sameDep: neighbors.sameDepositUp, u0: -0.34, u1: 0.32, v0: -0.98, v1: -0.54 },
+        { active: neighbors.down, sameDep: neighbors.sameDepositDown, u0: -0.32, u1: 0.34, v0: 0.54, v1: 0.98 },
+        { active: neighbors.left, sameDep: neighbors.sameDepositLeft, u0: -0.98, u1: -0.54, v0: -0.34, v1: 0.32 },
+        { active: neighbors.right, sameDep: neighbors.sameDepositRight, u0: 0.54, u1: 0.98, v0: -0.32, v1: 0.34 },
+      ];
+      for (const edge of batuEdges) {
+        if (!edge.active) continue;
+        const h = edge.sameDep ? 6.6 : 3.9;
+        drawQueue.push({
+          depth: (edge.u0 + edge.u1) / 2 + (edge.v0 + edge.v1) / 2,
+          draw: () =>
+            drawFacetedRock(
+              iso,
+              edge.u0,
+              edge.u1,
+              edge.v0,
+              edge.v1,
+              0,
+              h,
+              edge.sameDep ? STONE_PRIMARY_PALETTE : STONE_SECONDARY_PALETTE,
+              0.22,
+            ),
+        });
+      }
       break;
     }
 
     case 'besi': {
-      // Dark volcanic slate rock with glowing warm iron-ore crystal facets
-      drawTruncatedPyramid(
+      // 1. Seam-free connected dark volcanic basalt / mineral scree apron
+      drawClusterBasePatch(
+        ctx,
         iso,
-        -0.65,
-        0.45,
-        -0.6,
-        0.48,
-        -0.28,
-        0.2,
-        -0.24,
-        0.22,
-        0,
-        14.0,
-        '#292524',
-        '#44403c',
-        '#3f3f46',
-        '#52525b',
-        '#71717a',
+        neighbors,
+        0.8,
+        0.18,
+        'rgba(78, 72, 68, 0.82)',
+        neighbors.connectedCount >= 4 ? null : 'rgba(41, 37, 36, 0.78)',
+        0.82,
       );
-      // Warm iron-copper ore chunks
-      box(-0.44, -0.04, 0.14, 0.56, 0, 7.2, '#9a3412', '#ea580c', '#fdba74', 0.85);
-      box(0.18, 0.54, -0.34, 0.04, 0, 6.2, '#9a3412', '#f97316', '#fed7aa', 0.85);
+      drawHoverOrSelectRing();
+      drawSoftShadow(0.7, 0.58);
+
+      const pushIronRock = (
+        u0: number,
+        u1: number,
+        v0: number,
+        v1: number,
+        h: number,
+        dark = false,
+        taper = 0.28,
+      ) => {
+        const [ru0, ru1, rv0, rv1] = tx.mapBox(u0, u1, v0, v1);
+        drawQueue.push({
+          depth: (ru0 + ru1) / 2 + (rv0 + rv1) / 2,
+          draw: () =>
+            drawFacetedRock(
+              iso,
+              ru0,
+              ru1,
+              rv0,
+              rv1,
+              0,
+              h * tx.hs,
+              dark ? IRON_ROCK_DARK_PALETTE : IRON_ROCK_PALETTE,
+              taper,
+            ),
+        });
+      };
+
+      const pushOre = (
+        u0: number,
+        u1: number,
+        v0: number,
+        v1: number,
+        z0: number,
+        z1: number,
+        bright = false,
+      ) => {
+        const [ru0, ru1, rv0, rv1] = tx.mapBox(u0, u1, v0, v1);
+        drawQueue.push({
+          depth: (ru0 + ru1) / 2 + (rv0 + rv1) / 2 + 0.12 + z0 * 0.12,
+          draw: () =>
+            box(
+              ru0,
+              ru1,
+              rv0,
+              rv1,
+              z0 * tx.hs,
+              z1 * tx.hs,
+              '#9a3412',
+              bright ? '#f97316' : '#ea580c',
+              bright ? '#fed7aa' : '#fdba74',
+              0.82,
+            ),
+        });
+      };
+
+      // 2. Four distinct seeded volcanic iron-ore rock-pile silhouettes
+      if (variant.silhouette === 0) {
+        // Tall dark volcanic spire + 2 glowing iron-ore chunks
+        pushIronRock(-0.64, 0.42, -0.58, 0.44, 14.2, false, 0.3);
+        pushOre(-0.46, -0.04, 0.14, 0.58, 0, 7.2, false);
+        pushOre(0.16, 0.56, -0.34, 0.08, 0, 6.4, true);
+      } else if (variant.silhouette === 1) {
+        // Stepped iron quarry mound + gleaming surface ore seam + nuggets
+        pushIronRock(-0.66, 0.28, -0.58, 0.32, 12.6, false, 0.24);
+        pushIronRock(-0.08, 0.68, -0.06, 0.62, 8.2, true, 0.26);
+        pushOre(-0.22, 0.28, -0.22, 0.24, 6.2, 11.4, true);
+        pushOre(-0.56, -0.2, 0.24, 0.6, 0, 5.4, false);
+      } else if (variant.silhouette === 2) {
+        // Twin volcanic basalt crags cradling a bright central ore crystal cluster
+        pushIronRock(-0.66, -0.04, -0.56, 0.18, 13.0, true, 0.3);
+        pushIronRock(0.02, 0.66, -0.24, 0.52, 11.2, false, 0.28);
+        pushOre(-0.24, 0.24, -0.14, 0.34, 0, 8.8, true);
+        pushOre(-0.18, 0.18, 0.26, 0.62, 0, 5.2, false);
+      } else {
+        // Broad layered basalt ridge + 3 stepping iron-ore outcrops
+        pushIronRock(-0.64, 0.48, -0.52, 0.18, 11.4, false, 0.22);
+        pushOre(-0.48, -0.1, 0.08, 0.48, 0, 6.8, false);
+        pushOre(0.02, 0.38, 0.16, 0.56, 0, 6.0, true);
+        pushOre(0.24, 0.62, -0.38, -0.02, 0, 5.6, false);
+      }
+
+      // 3. Cluster edge blending: volcanic basalt spurs (plus iron ore flecks when linking same-type deposits)
+      const besiEdges: {
+        active: boolean;
+        sameDep: boolean;
+        u0: number;
+        u1: number;
+        v0: number;
+        v1: number;
+      }[] = [
+        { active: neighbors.up, sameDep: neighbors.sameDepositUp, u0: -0.32, u1: 0.3, v0: -0.98, v1: -0.56 },
+        { active: neighbors.down, sameDep: neighbors.sameDepositDown, u0: -0.3, u1: 0.32, v0: 0.56, v1: 0.98 },
+        { active: neighbors.left, sameDep: neighbors.sameDepositLeft, u0: -0.98, u1: -0.56, v0: -0.32, v1: 0.3 },
+        { active: neighbors.right, sameDep: neighbors.sameDepositRight, u0: 0.56, u1: 0.98, v0: -0.3, v1: 0.32 },
+      ];
+      for (const edge of besiEdges) {
+        if (!edge.active) continue;
+        drawQueue.push({
+          depth: (edge.u0 + edge.u1) / 2 + (edge.v0 + edge.v1) / 2,
+          draw: () => {
+            drawFacetedRock(
+              iso,
+              edge.u0,
+              edge.u1,
+              edge.v0,
+              edge.v1,
+              0,
+              edge.sameDep ? 6.4 : 3.8,
+              IRON_ROCK_DARK_PALETTE,
+              0.24,
+            );
+            if (edge.sameDep) {
+              const cu = (edge.u0 + edge.u1) / 2;
+              const cv = (edge.v0 + edge.v1) / 2;
+              box(cu - 0.13, cu + 0.13, cv - 0.13, cv + 0.13, 2.2, 5.8, '#9a3412', '#f97316', '#fed7aa', 0.72);
+            }
+          },
+        });
+      }
       break;
     }
 
     case 'garam': {
-      // Flat coastal salt evaporation pan + crisp white crystalline salt mounds
-      poly(
-        [pt(-0.8, -0.8), pt(0.8, -0.8), pt(0.8, 0.8), pt(-0.8, 0.8)],
-        '#d6bc8b',
-        '#8c7244',
-        0.9,
+      // 1. Connected coastal sand-and-salt apron; inner brine basin merges seamlessly across adjacent garam deposits
+      drawClusterBasePatch(
+        ctx,
+        iso,
+        neighbors,
+        0.82,
+        0.14,
+        '#dfc696',
+        neighbors.connectedCount >= 4 ? null : '#8c7244',
+        0.85,
       );
-      poly(
-        [pt(-0.68, -0.68), pt(0.68, -0.68), pt(0.68, 0.68), pt(-0.68, 0.68)],
+      const brineSides = {
+        up: neighbors.sameDepositUp,
+        down: neighbors.sameDepositDown,
+        left: neighbors.sameDepositLeft,
+        right: neighbors.sameDepositRight,
+      };
+      drawClusterBasePatch(
+        ctx,
+        iso,
+        brineSides,
+        0.68,
+        0.08,
         '#7dd3fc',
         '#38bdf8',
-        0.7,
+        0.72,
       );
-      drawPointedPyramid(
-        iso,
-        -0.54,
-        0.12,
-        -0.46,
-        0.2,
-        0.5,
-        9.8,
-        '#cbd5e1',
-        '#e2e8f0',
-        '#e0f2fe',
-        '#ffffff',
-      );
-      drawPointedPyramid(
-        iso,
-        0.04,
-        0.58,
-        0.04,
-        0.58,
-        0.5,
-        7.4,
-        '#cbd5e1',
-        '#e2e8f0',
-        '#e0f2fe',
-        '#ffffff',
-      );
+
+      // Pale salt-crust shimmer rim on connected coastal sand edges
+      if (neighbors.connectedCount > neighbors.sameDepositCount) {
+        ctx.save();
+        ctx.fillStyle = 'rgba(248, 250, 252, 0.58)';
+        const crustSpots: [boolean, number, number][] = [
+          [neighbors.up && !neighbors.sameDepositUp, 0, -0.84],
+          [neighbors.down && !neighbors.sameDepositDown, 0, 0.84],
+          [neighbors.left && !neighbors.sameDepositLeft, -0.84, 0],
+          [neighbors.right && !neighbors.sameDepositRight, 0.84, 0],
+        ];
+        for (const [show, cu, cv] of crustSpots) {
+          if (!show) continue;
+          const p = pt(cu, cv, 0.2);
+          ctx.beginPath();
+          ctx.ellipse(p.x, p.y, 4.6, 2.2, 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+
+      drawHoverOrSelectRing();
+
+      const pushSaltCone = (u0: number, u1: number, v0: number, v1: number, zApex: number) => {
+        const [ru0, ru1, rv0, rv1] = tx.mapBox(u0, u1, v0, v1);
+        drawQueue.push({
+          depth: (ru0 + ru1) / 2 + (rv0 + rv1) / 2,
+          draw: () =>
+            drawPointedPyramid(
+              iso,
+              ru0,
+              ru1,
+              rv0,
+              rv1,
+              0.5,
+              zApex * tx.hs,
+              '#cbd5e1',
+              '#e2e8f0',
+              '#e0f2fe',
+              '#ffffff',
+            ),
+        });
+      };
+
+      // 2. Four distinct seeded coastal salt pan & crystalline mound silhouettes
+      if (variant.silhouette === 0) {
+        // Twin classic white crystalline salt pyramids
+        pushSaltCone(-0.54, 0.14, -0.48, 0.2, 10.2);
+        pushSaltCone(0.04, 0.58, 0.04, 0.58, 7.6);
+      } else if (variant.silhouette === 1) {
+        // Trio of stepped crystalline salt mounds
+        pushSaltCone(-0.56, -0.02, -0.52, 0.02, 8.8);
+        pushSaltCone(0.04, 0.56, -0.48, 0.04, 7.2);
+        pushSaltCone(-0.24, 0.36, 0.06, 0.62, 9.6);
+      } else if (variant.silhouette === 2) {
+        // Terraced evaporation pan with low timber divider slat + broad central salt mound
+        const [du0, du1, dv0, dv1] = tx.mapBox(-0.62, 0.62, -0.06, 0.06);
+        drawQueue.push({
+          depth: (du0 + du1) / 2 + (dv0 + dv1) / 2 - 0.1,
+          draw: () =>
+            box(du0, du1, dv0, dv1, 0.4, 2.0, PALETTE.woodDark, PALETTE.woodMid, PALETTE.woodLight, 0.65),
+        });
+        pushSaltCone(-0.46, 0.24, -0.56, -0.08, 9.2);
+        pushSaltCone(-0.14, 0.48, 0.1, 0.58, 7.4);
+      } else {
+        // Commanding central crystal peak flanked by 2 small crystal piles
+        pushSaltCone(-0.36, 0.36, -0.36, 0.36, 11.4);
+        pushSaltCone(-0.62, -0.24, 0.18, 0.56, 5.4);
+        pushSaltCone(0.24, 0.6, -0.56, -0.2, 5.2);
+      }
+
+      // 3. Bridging salt crystals across shared edges with adjacent garam deposits
+      const garamBridges: [boolean, number, number, number, number][] = [
+        [neighbors.sameDepositUp, -0.2, 0.2, -0.96, -0.62],
+        [neighbors.sameDepositDown, -0.2, 0.2, 0.62, 0.96],
+        [neighbors.sameDepositLeft, -0.96, -0.62, -0.2, 0.2],
+        [neighbors.sameDepositRight, 0.62, 0.96, -0.2, 0.2],
+      ];
+      for (const [show, u0, u1, v0, v1] of garamBridges) {
+        if (!show) continue;
+        drawQueue.push({
+          depth: (u0 + u1) / 2 + (v0 + v1) / 2,
+          draw: () =>
+            drawPointedPyramid(
+              iso,
+              u0,
+              u1,
+              v0,
+              v1,
+              0.5,
+              5.4,
+              '#cbd5e1',
+              '#e2e8f0',
+              '#e0f2fe',
+              '#ffffff',
+            ),
+        });
+      }
       break;
     }
 
     case 'rempah': {
-      // Lush emerald spice bushes dotted with crimson clove & gold nutmeg blossoms
-      const bushes: { u: number; v: number; r: number }[] = [
-        { u: -0.26, v: -0.22, r: 6.2 },
-        { u: 0.28, v: -0.14, r: 5.4 },
-        { u: 0.02, v: 0.3, r: 5.8 },
+      // 1. Seam-free connected rich tropical spice-grove humus patch
+      drawClusterBasePatch(
+        ctx,
+        iso,
+        neighbors,
+        0.78,
+        0.18,
+        'rgba(24, 82, 50, 0.72)',
+        neighbors.connectedCount >= 4 ? null : 'rgba(15, 56, 34, 0.7)',
+        0.78,
+      );
+      drawHoverOrSelectRing();
+      drawSoftShadow(0.66, 0.56);
+
+      const pushBush = (u: number, v: number, r: number, h: number, seedOff: number) => {
+        const [bu, bv] = tx.mapPt(u, v);
+        drawQueue.push({
+          depth: bu + bv,
+          draw: () => drawDepositSpiceBush(ctx, iso, bu, bv, r * tx.scale, h * tx.hs, seedOff),
+        });
+      };
+
+      // 2. Four distinct seeded Nusantara clove & nutmeg spice-grove silhouettes
+      if (variant.silhouette === 0) {
+        // Asymmetrical trio of lush flowering clove & nutmeg bushes
+        pushBush(-0.28, -0.24, 6.2, 7.6, variant.r0 - 0.5);
+        pushBush(0.3, -0.14, 5.4, 6.8, variant.r1 - 0.5);
+        pushBush(0.02, 0.32, 5.8, 7.2, variant.r2 - 0.5);
+      } else if (variant.silhouette === 1) {
+        // Slender nutmeg sapling + 2 broad flowering spice shrubs
+        const [su, sv] = tx.mapPt(-0.18, -0.28);
+        drawQueue.push({
+          depth: su + sv,
+          draw: () => {
+            box(su - 0.07, su + 0.07, sv - 0.07, sv + 0.07, 0, 6.5 * tx.hs, PALETTE.timberDark, PALETTE.woodDark, null, 0.7);
+            drawDepositSpiceBush(ctx, iso, su, sv, 6.4 * tx.scale, 15.0 * tx.hs, variant.r0 - 0.5);
+          },
+        });
+        pushBush(0.34, 0.16, 5.4, 6.5, variant.r1 - 0.5);
+        pushBush(-0.26, 0.34, 5.1, 6.2, variant.r2 - 0.5);
+      } else if (variant.silhouette === 2) {
+        // Broad central flowering spice mound + 3 compact satellite shrubs
+        pushBush(0.0, -0.04, 6.8, 8.6, variant.r0 - 0.5);
+        pushBush(-0.44, -0.28, 4.3, 5.2, variant.r1 - 0.5);
+        pushBush(0.44, -0.2, 4.2, 5.0, variant.r2 - 0.5);
+        pushBush(0.1, 0.44, 4.6, 5.6, variant.r3 - 0.5);
+      } else {
+        // Twin parallel spice garden hedgerows + small harvest spice basket
+        pushBush(-0.36, -0.24, 5.3, 6.6, variant.r0 - 0.5);
+        pushBush(0.08, -0.34, 5.1, 6.4, variant.r1 - 0.5);
+        pushBush(-0.14, 0.28, 5.4, 6.8, variant.r2 - 0.5);
+        const [bu, bv] = tx.mapPt(0.38, 0.26);
+        drawQueue.push({
+          depth: bu + bv,
+          draw: () => drawDepositHarvestBasket(iso, bu, bv, 0.84 * tx.scale),
+        });
+      }
+
+      // 3. Cluster edge blending: low spice shoots & bridging hedge bushes toward adjacent H/L tiles or rempah deposits
+      const rempahEdges: { active: boolean; sameDep: boolean; u: number; v: number }[] = [
+        { active: neighbors.up, sameDep: neighbors.sameDepositUp, u: -0.16 + variant.r0 * 0.32, v: -0.82 },
+        { active: neighbors.down, sameDep: neighbors.sameDepositDown, u: -0.16 + variant.r1 * 0.32, v: 0.82 },
+        { active: neighbors.left, sameDep: neighbors.sameDepositLeft, u: -0.82, v: -0.16 + variant.r2 * 0.32 },
+        { active: neighbors.right, sameDep: neighbors.sameDepositRight, u: 0.82, v: -0.16 + variant.r3 * 0.32 },
       ];
-      for (const b of bushes) {
-        const p = pt(b.u, b.v, 2);
-        ctx.fillStyle = '#065f46';
-        ctx.strokeStyle = OUTLINE;
-        ctx.lineWidth = 0.85;
-        ctx.beginPath();
-        ctx.arc(p.x, p.y - 3.2, b.r, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-
-        ctx.fillStyle = '#10b981';
-        ctx.beginPath();
-        ctx.arc(p.x + 1.2, p.y - 4.4, b.r * 0.64, 0, Math.PI * 2);
-        ctx.fill();
-
-        // Spice blossoms
-        const dots: [number, number, string][] = [
-          [-2.0, -4.5, '#f43f5e'],
-          [2.2, -3.4, '#facc15'],
-          [0.2, -6.2, '#fb7185'],
-        ];
-        for (const [dx, dy, col] of dots) {
-          ctx.fillStyle = col;
-          ctx.beginPath();
-          ctx.arc(p.x + dx, p.y + dy, 1.45, 0, Math.PI * 2);
-          ctx.fill();
-        }
+      for (const edge of rempahEdges) {
+        if (!edge.active) continue;
+        drawQueue.push({
+          depth: edge.u + edge.v,
+          draw: () =>
+            drawDepositSpiceBush(
+              ctx,
+              iso,
+              edge.u,
+              edge.v,
+              edge.sameDep ? 4.8 : 3.6,
+              edge.sameDep ? 5.8 : 4.2,
+              0.1,
+            ),
+        });
       }
       break;
     }
+  }
+
+  // Painter's algorithm back-to-front draw of all variant + cluster-bridging sub-elements
+  drawQueue.sort((a, b) => a.depth - b.depth);
+  for (const item of drawQueue) {
+    item.draw();
   }
 
   ctx.restore();
@@ -2461,7 +3973,7 @@ export function drawVillageBuilding(
       drawBenteng(ctx, iso);
       break;
     case 'tembok':
-      drawTembok(iso);
+      drawTembok(ctx, iso, options?.wallNeighbors);
       break;
     case 'jalan':
       drawJalan(iso);

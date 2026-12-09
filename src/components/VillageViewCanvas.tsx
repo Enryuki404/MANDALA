@@ -74,9 +74,14 @@ import {
   VillageBuildingId,
 } from '../game/types';
 import {
+  buildDepositTileMap,
+  buildWallTileSet,
+  computeDepositClusterNeighbors,
+  computeWallNeighbors,
   drawConstructionScaffold,
   drawResourceDeposit,
   drawVillageBuilding,
+  getWallTileKey,
 } from './villageBuildingRender';
 
 interface VillageViewCanvasProps {
@@ -580,6 +585,7 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
   const [hoverTile, setHoverTile] = useState<{ gx: number; gy: number } | null>(null);
   const [hoveredBuildingUid, setHoveredBuildingUid] = useState<string | null>(null);
   const [hoveredDepositId, setHoveredDepositId] = useState<string | null>(null);
+  const [depositHoverPos, setDepositHoverPos] = useState<{ x: number; y: number } | null>(null);
 
   const [userZoom, setUserZoom] = useState(DEFAULT_USER_ZOOM);
   const [panOffset, setPanOffset] = useState({ x: 0, y: 0 });
@@ -600,6 +606,7 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
     setHoverTile(null);
     setHoveredBuildingUid(null);
     setHoveredDepositId(null);
+    setDepositHoverPos(null);
     setUserZoom(DEFAULT_USER_ZOOM);
     setPanOffset({ x: 0, y: 0 });
   }, [nodeId]);
@@ -863,7 +870,19 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
         ctx.restore();
       }
 
-      // 3. Placement / Move Ghost Footprint Preview (terrain-aware)
+      // 3. Placement / Move Ghost Footprint Preview (terrain-aware ground highlight; building sprite depth-sorted in Step 6)
+      interface GhostPreviewInfo {
+        gx: number;
+        gy: number;
+        type: VillageBuildingId;
+        size: 1 | 2;
+        level: number;
+        issue: string | null;
+        canPlace: boolean;
+        ignoreUid?: string;
+      }
+
+      let ghostPreview: GhostPreviewInfo | null = null;
       if (ui.hoverTile && (ui.toolMode === 'build' || (ui.toolMode === 'move' && ui.movingUid))) {
         const movingObj =
           ui.toolMode === 'move'
@@ -872,13 +891,14 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
         const ghostType: VillageBuildingId = ui.toolMode === 'build' ? ui.buildType : movingObj?.type ?? 'tembok';
         const ghostSize: 1 | 2 =
           ui.toolMode === 'build' ? VILLAGE_BUILDING_META[ui.buildType].size : movingObj?.size ?? 1;
+        const ignoreUid = ui.toolMode === 'move' ? ui.movingUid ?? undefined : undefined;
         const issue = getVillagePlacementIssue(
           activePlaced,
           ghostType,
           ui.hoverTile.gx,
           ui.hoverTile.gy,
           ghostSize,
-          ui.toolMode === 'move' ? ui.movingUid ?? undefined : undefined,
+          ignoreUid,
           activeTileRows,
         );
         const canPlace = issue === null;
@@ -889,48 +909,16 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
         ctx.lineWidth = 2.4;
         ctx.stroke();
 
-        const gp = gridToScreen(ui.hoverTile.gx + ghostSize / 2, ui.hoverTile.gy + ghostSize / 2);
-        const ghostLevel = ui.toolMode === 'move' ? movingObj?.level ?? 1 : 1;
-        ctx.save();
-        ctx.globalAlpha = canPlace ? 0.62 : 0.42;
-        drawVillageBuilding(
-          ctx,
-          {
-            type: ghostType,
-            gx: ui.hoverTile.gx,
-            gy: ui.hoverTile.gy,
-            size: ghostSize,
-            level: ghostLevel,
-          },
-          gp.sx,
-          gp.sy,
-          TILE_W,
-          TILE_H,
-          {
-            tileRows: activeTileRows,
-            gridCols: VILLAGE_GRID_COLS,
-            gridRows: VILLAGE_GRID_ROWS,
-          },
-        );
-        ctx.restore();
-
-        if (issue) {
-          ctx.save();
-          ctx.font = '700 10px "Plus Jakarta Sans", sans-serif';
-          const tw = ctx.measureText(issue).width;
-          ctx.fillStyle = 'rgba(127, 29, 29, 0.94)';
-          ctx.strokeStyle = '#fca5a5';
-          ctx.lineWidth = 1.2;
-          ctx.beginPath();
-          ctx.roundRect(gp.sx - tw / 2 - 8, gp.sy - 34, tw + 16, 18, 7);
-          ctx.fill();
-          ctx.stroke();
-          ctx.fillStyle = '#fecaca';
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(issue, gp.sx, gp.sy - 25);
-          ctx.restore();
-        }
+        ghostPreview = {
+          gx: ui.hoverTile.gx,
+          gy: ui.hoverTile.gy,
+          type: ghostType,
+          size: ghostSize,
+          level: ui.toolMode === 'move' ? movingObj?.level ?? 1 : 1,
+          issue,
+          canPlace,
+          ignoreUid,
+        };
       }
 
       // 4. WIB Day/Night ambient tint
@@ -942,7 +930,7 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
         ctx.fillRect(0, 0, VILLAGE_VW, VILLAGE_VH);
       }
 
-      // 6. Depth-sorted Isometric Buildings & Resource Deposits (Painter's Algorithm)
+      // 6. Depth-sorted Isometric Buildings, Ghost Preview & Resource Deposits (Painter's Algorithm)
       const buildingOccupiedSet = new Set<string>();
       for (const b of activePlaced) {
         for (let dx = 0; dx < b.size; dx++) {
@@ -952,13 +940,27 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
         }
       }
 
+      // Derive orthogonal wall links purely at render time from current placed buildings
+      const moveIgnoreUid = ui.toolMode === 'move' && ui.movingUid ? ui.movingUid : undefined;
+      const placedWallTiles = buildWallTileSet(activePlaced, moveIgnoreUid);
+      const wallTilesForExisting =
+        ghostPreview && ghostPreview.type === 'tembok' && ghostPreview.canPlace
+          ? new Set([...placedWallTiles, getWallTileKey(ghostPreview.gx, ghostPreview.gy)])
+          : placedWallTiles;
+
       const visibleDeposits = activeDeposits.filter(
         (d) => d.quantity > 0 && !buildingOccupiedSet.has(`${d.gx},${d.gy}`),
       );
+      const depositTileMap = buildDepositTileMap(visibleDeposits);
+      const activeNodeForSeed = s.nodes[activeNodeId];
+      const depositNodeSeed = activeNodeForSeed
+        ? `${activeNodeForSeed.id}::${activeNodeForSeed.terrain}::${activeNodeForSeed.type ?? ''}::${activeNodeForSeed.riverside ? 1 : 0}${activeNodeForSeed.coastal ? 1 : 0}`
+        : activeNodeId;
 
       type RenderEntity =
         | { kind: 'building'; depth: number; b: PlacedVillageBuilding }
-        | { kind: 'deposit'; depth: number; d: NodeResourceDeposit };
+        | { kind: 'deposit'; depth: number; d: NodeResourceDeposit }
+        | { kind: 'ghost'; depth: number; g: GhostPreviewInfo };
 
       const renderEntities: RenderEntity[] = [
         ...activePlaced.map((b) => ({
@@ -971,6 +973,18 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
           depth: d.gx + d.gy + 0.95,
           d,
         })),
+        ...(ghostPreview
+          ? [
+              {
+                kind: 'ghost' as const,
+                depth:
+                  ghostPreview.type === 'jalan'
+                    ? -1000 + ghostPreview.gx + ghostPreview.gy + 0.01
+                    : ghostPreview.gx + ghostPreview.gy + ghostPreview.size + 0.01,
+                g: ghostPreview,
+              },
+            ]
+          : []),
       ].sort((a, b) => a.depth - b.depth);
 
       const activeConstructions = activeVillage?.activeConstructions ?? [];
@@ -978,48 +992,60 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
 
       const bounce = Math.sin(now / 260) * 4;
       for (const entity of renderEntities) {
+        if (entity.kind === 'ghost') {
+          const g = entity.g;
+          const gp = gridToScreen(g.gx + g.size / 2, g.gy + g.size / 2);
+          ctx.save();
+          ctx.globalAlpha = g.canPlace ? 0.62 : 0.42;
+          drawVillageBuilding(
+            ctx,
+            {
+              type: g.type,
+              gx: g.gx,
+              gy: g.gy,
+              size: g.size,
+              level: g.level,
+            },
+            gp.sx,
+            gp.sy,
+            TILE_W,
+            TILE_H,
+            {
+              tileRows: activeTileRows,
+              gridCols: VILLAGE_GRID_COLS,
+              gridRows: VILLAGE_GRID_ROWS,
+              wallNeighbors:
+                g.type === 'tembok'
+                  ? computeWallNeighbors(g.gx, g.gy, placedWallTiles)
+                  : undefined,
+            },
+          );
+          ctx.restore();
+          continue;
+        }
+
         if (entity.kind === 'deposit') {
           const dep = entity.d;
           const isDepSel = ui.selectedDepositId === dep.id;
           const isDepHov = ui.hoveredDepositId === dep.id;
-          const depMeta = DEPOSIT_META[dep.type];
           const center = gridToScreen(dep.gx + 0.5, dep.gy + 0.5);
           const hillLiftOffset =
             getVillageTileType(dep.gx, dep.gy, activeTileRows) === 'B' ? 3.8 * TILE_SCALE : 0;
           const dyCenter = center.sy - hillLiftOffset;
+          const clusterNeighbors = computeDepositClusterNeighbors(
+            dep,
+            depositTileMap,
+            activeTileRows,
+            VILLAGE_GRID_COLS,
+            VILLAGE_GRID_ROWS,
+          );
 
           drawResourceDeposit(ctx, dep, center.sx, dyCenter, TILE_W, TILE_H, {
             isSelected: isDepSel,
             isHovered: isDepHov,
+            nodeSeed: depositNodeSeed,
+            clusterNeighbors,
           });
-
-          // Compact readable quantity tag pill on deposit
-          const label = isDepSel || isDepHov
-            ? `${depMeta.shortName} • ${dep.quantity}`
-            : `${depMeta.shortName} ${dep.quantity}`;
-          ctx.save();
-          ctx.font =
-            isDepSel || isDepHov
-              ? '700 10.5px "Plus Jakarta Sans", sans-serif'
-              : '700 9px "Plus Jakarta Sans", sans-serif';
-          const tw = ctx.measureText(label).width;
-          const pillW = tw + 12;
-          const pillH = isDepSel || isDepHov ? 16 : 13.5;
-          const pillY = dyCenter + 12 * TILE_SCALE;
-          ctx.fillStyle = isDepSel
-            ? 'rgba(15, 23, 42, 0.95)'
-            : 'rgba(8, 25, 21, 0.84)';
-          ctx.beginPath();
-          ctx.roundRect(center.sx - pillW / 2, pillY - pillH / 2, pillW, pillH, 99);
-          ctx.fill();
-          ctx.strokeStyle = isDepSel ? '#fde047' : `${depMeta.accentColor}cc`;
-          ctx.lineWidth = isDepSel ? 1.4 : 0.9;
-          ctx.stroke();
-          ctx.fillStyle = isDepSel ? '#fef08a' : depMeta.accentColor;
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(label, center.sx, pillY);
-          ctx.restore();
           continue;
         }
 
@@ -1060,6 +1086,11 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
         }
 
         // Flat Polytopia-style isometric polygon building (translucent while initially being built)
+        const wallNeighbors =
+          b.type === 'tembok' && !isBeingMoved
+            ? computeWallNeighbors(b.gx, b.gy, wallTilesForExisting)
+            : undefined;
+
         if (isInitialBuild) {
           ctx.save();
           ctx.globalAlpha = 0.48;
@@ -1067,6 +1098,7 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
             tileRows: activeTileRows,
             gridCols: VILLAGE_GRID_COLS,
             gridRows: VILLAGE_GRID_ROWS,
+            wallNeighbors,
           });
           ctx.restore();
         } else {
@@ -1074,6 +1106,7 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
             tileRows: activeTileRows,
             gridCols: VILLAGE_GRID_COLS,
             gridRows: VILLAGE_GRID_ROWS,
+            wallNeighbors,
           });
         }
 
@@ -1188,6 +1221,28 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
           }
         }
 
+        ctx.restore();
+      }
+
+      if (ghostPreview?.issue) {
+        const gp = gridToScreen(
+          ghostPreview.gx + ghostPreview.size / 2,
+          ghostPreview.gy + ghostPreview.size / 2,
+        );
+        ctx.save();
+        ctx.font = '700 10px "Plus Jakarta Sans", sans-serif';
+        const tw = ctx.measureText(ghostPreview.issue).width;
+        ctx.fillStyle = 'rgba(127, 29, 29, 0.94)';
+        ctx.strokeStyle = '#fca5a5';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.roundRect(gp.sx - tw / 2 - 8, gp.sy - 34, tw + 16, 18, 7);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#fecaca';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(ghostPreview.issue, gp.sx, gp.sy - 25);
         ctx.restore();
       }
 
@@ -1307,6 +1362,18 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
   };
 
   const handleMouseMove = (e: React.MouseEvent) => {
+    if (dragRef.current.active) {
+      const dx = e.clientX - dragRef.current.startX;
+      const dy = e.clientY - dragRef.current.startY;
+      if (Math.hypot(dx, dy) > 5) dragRef.current.moved = true;
+      setPanOffset({ x: dragRef.current.panX + dx, y: dragRef.current.panY + dy });
+      if (dragRef.current.moved) {
+        setHoveredDepositId(null);
+        setDepositHoverPos((prev) => (prev ? null : prev));
+        return;
+      }
+    }
+
     const { vx, vy } = clientToVirtual(e.clientX, e.clientY);
     const { gx, gy } = screenToGrid(vx, vy);
     const inBounds = gx >= 0 && gy >= 0 && gx < VILLAGE_GRID_COLS && gy < VILLAGE_GRID_ROWS;
@@ -1316,11 +1383,15 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
     const hitD = inBounds && !hitB ? findDepositAtTile(gx, gy) : null;
     setHoveredDepositId(hitD ? hitD.id : null);
 
-    if (!dragRef.current.active) return;
-    const dx = e.clientX - dragRef.current.startX;
-    const dy = e.clientY - dragRef.current.startY;
-    if (Math.hypot(dx, dy) > 5) dragRef.current.moved = true;
-    setPanOffset({ x: dragRef.current.panX + dx, y: dragRef.current.panY + dy });
+    if (hitD && containerRef.current) {
+      const rect = containerRef.current.getBoundingClientRect();
+      setDepositHoverPos({
+        x: e.clientX - rect.left,
+        y: e.clientY - rect.top,
+      });
+    } else {
+      setDepositHoverPos((prev) => (prev ? null : prev));
+    }
   };
 
   const handleMouseUp = (e: React.MouseEvent) => {
@@ -1433,6 +1504,10 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
     placedBuildings.find((b) => b.uid === selectedUid) ?? null;
   const selectedDeposit =
     nodeDeposits.find((d) => d.id === selectedDepositId) ?? null;
+  const hoveredDeposit =
+    hoveredDepositId
+      ? nodeDeposits.find((d) => d.id === hoveredDepositId && d.quantity > 0) ?? null
+      : null;
   const hasRightDrawer = Boolean(selectedBuilding || selectedDeposit);
   const selectedMeta = selectedBuilding ? VILLAGE_BUILDING_META[selectedBuilding.type] : null;
   const selectedConstruction = selectedBuilding
@@ -1481,6 +1556,7 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
           setHoverTile(null);
           setHoveredBuildingUid(null);
           setHoveredDepositId(null);
+          setDepositHoverPos(null);
         }}
         style={{
           width: '100%',
@@ -1496,6 +1572,135 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
                   : 'grab',
         }}
       />
+
+      {/* Age of Empires style hover tooltip for resource deposits (quantities hidden until hover) */}
+      {hoveredDeposit && depositHoverPos && (() => {
+        const dMeta = DEPOSIT_META[hoveredDeposit.type];
+        const tileInfo = VILLAGE_TILE_INFO[hoveredDeposit.terrainTile];
+        const containerW = containerRef.current?.clientWidth ?? 1280;
+        const containerH = containerRef.current?.clientHeight ?? 720;
+        const tooltipW = 216;
+        const tooltipH = 78;
+        const rightLimit = hasRightDrawer ? containerW - 364 : containerW - 14;
+        const canPlaceRight = depositHoverPos.x + 18 + tooltipW <= rightLimit;
+        const left = Math.max(
+          12,
+          Math.min(
+            Math.max(12, rightLimit - tooltipW),
+            canPlaceRight ? depositHoverPos.x + 18 : depositHoverPos.x - tooltipW - 16,
+          ),
+        );
+        const top = Math.max(
+          12,
+          Math.min(containerH - tooltipH - 12, depositHoverPos.y - 22),
+        );
+        const fillPct = Math.max(
+          0,
+          Math.min(100, (hoveredDeposit.quantity / Math.max(1, hoveredDeposit.maxQuantity)) * 100),
+        );
+        const qtyText =
+          hoveredDeposit.quantity < hoveredDeposit.maxQuantity
+            ? `${hoveredDeposit.quantity} / ${hoveredDeposit.maxQuantity} ${dMeta.unitLabel}`
+            : `${hoveredDeposit.quantity} ${dMeta.unitLabel}`;
+
+        return (
+          <div
+            role="tooltip"
+            style={{
+              position: 'absolute',
+              left,
+              top,
+              width: tooltipW,
+              pointerEvents: 'none',
+              zIndex: 35,
+              borderRadius: 10,
+              padding: '8px 10px',
+              background:
+                'linear-gradient(180deg, rgba(13, 38, 33, 0.97) 0%, rgba(7, 21, 18, 0.98) 100%)',
+              border: '1px solid var(--border-gold-strong)',
+              boxShadow: '0 10px 26px rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(242, 207, 126, 0.18)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 5,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <span
+                style={{
+                  width: 24,
+                  height: 24,
+                  borderRadius: 6,
+                  background: `${dMeta.color}38`,
+                  border: `1px solid ${dMeta.accentColor}aa`,
+                  color: dMeta.accentColor,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  flexShrink: 0,
+                }}
+              >
+                {renderDepositIcon(hoveredDeposit.type, 13)}
+              </span>
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div
+                  style={{
+                    fontSize: 12,
+                    fontWeight: 700,
+                    color: 'var(--gold-bright)',
+                    lineHeight: 1.2,
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                  }}
+                >
+                  {dMeta.name}
+                </div>
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'baseline',
+                    gap: 6,
+                    marginTop: 2,
+                  }}
+                >
+                  <span style={{ fontSize: 10, color: 'var(--parchment-muted)' }}>Cadangan</span>
+                  <strong style={{ fontSize: 11.5, color: dMeta.accentColor }}>{qtyText}</strong>
+                </div>
+              </div>
+            </div>
+            <div
+              style={{
+                height: 3.5,
+                borderRadius: 99,
+                background: 'rgba(255, 255, 255, 0.1)',
+                overflow: 'hidden',
+              }}
+            >
+              <div
+                style={{
+                  width: `${fillPct}%`,
+                  height: '100%',
+                  borderRadius: 99,
+                  background: dMeta.accentColor,
+                }}
+              />
+            </div>
+            <div
+              style={{
+                fontSize: 9.5,
+                color: 'var(--parchment-muted)',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+              }}
+            >
+              <span>{tileInfo.name}</span>
+              <span style={{ color: 'rgba(242, 207, 126, 0.85)' }}>Klik untuk detail</span>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Village Header Pill with Balai Level, Tier, Builder Slots, Defense & Synergy */}
       <div
