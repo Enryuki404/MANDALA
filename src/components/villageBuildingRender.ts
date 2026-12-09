@@ -3521,6 +3521,10 @@ export function drawResourceDeposit(
       }
 
       // 3. Cluster edge blending: stepped rock buttresses / scree spurs toward adjacent B tiles or batu deposits
+      const j0 = (variant.r0 - 0.5) * 0.22;
+      const j1 = (variant.r1 - 0.5) * 0.22;
+      const j2 = (variant.r2 - 0.5) * 0.22;
+      const j3 = (variant.r3 - 0.5) * 0.22;
       const batuEdges: {
         active: boolean;
         sameDep: boolean;
@@ -3528,15 +3532,16 @@ export function drawResourceDeposit(
         u1: number;
         v0: number;
         v1: number;
+        hFactor: number;
       }[] = [
-        { active: neighbors.up, sameDep: neighbors.sameDepositUp, u0: -0.34, u1: 0.32, v0: -0.98, v1: -0.54 },
-        { active: neighbors.down, sameDep: neighbors.sameDepositDown, u0: -0.32, u1: 0.34, v0: 0.54, v1: 0.98 },
-        { active: neighbors.left, sameDep: neighbors.sameDepositLeft, u0: -0.98, u1: -0.54, v0: -0.34, v1: 0.32 },
-        { active: neighbors.right, sameDep: neighbors.sameDepositRight, u0: 0.54, u1: 0.98, v0: -0.32, v1: 0.34 },
+        { active: neighbors.up, sameDep: neighbors.sameDepositUp, u0: -0.32 + j0, u1: 0.32 + j0, v0: -0.98, v1: -0.54, hFactor: 0.9 + variant.r0 * 0.22 },
+        { active: neighbors.down, sameDep: neighbors.sameDepositDown, u0: -0.32 + j1, u1: 0.32 + j1, v0: 0.54, v1: 0.98, hFactor: 0.9 + variant.r1 * 0.22 },
+        { active: neighbors.left, sameDep: neighbors.sameDepositLeft, u0: -0.98, u1: -0.54, v0: -0.32 + j2, v1: 0.32 + j2, hFactor: 0.9 + variant.r2 * 0.22 },
+        { active: neighbors.right, sameDep: neighbors.sameDepositRight, u0: 0.54, u1: 0.98, v0: -0.32 + j3, v1: 0.32 + j3, hFactor: 0.9 + variant.r3 * 0.22 },
       ];
       for (const edge of batuEdges) {
         if (!edge.active) continue;
-        const h = edge.sameDep ? 6.6 : 3.9;
+        const h = (edge.sameDep ? 6.6 : 3.9) * edge.hFactor;
         drawQueue.push({
           depth: (edge.u0 + edge.u1) / 2 + (edge.v0 + edge.v1) / 2,
           draw: () =>
@@ -3653,6 +3658,10 @@ export function drawResourceDeposit(
       }
 
       // 3. Cluster edge blending: volcanic basalt spurs (plus iron ore flecks when linking same-type deposits)
+      const bj0 = (variant.r0 - 0.5) * 0.22;
+      const bj1 = (variant.r1 - 0.5) * 0.22;
+      const bj2 = (variant.r2 - 0.5) * 0.22;
+      const bj3 = (variant.r3 - 0.5) * 0.22;
       const besiEdges: {
         active: boolean;
         sameDep: boolean;
@@ -3660,11 +3669,12 @@ export function drawResourceDeposit(
         u1: number;
         v0: number;
         v1: number;
+        hFactor: number;
       }[] = [
-        { active: neighbors.up, sameDep: neighbors.sameDepositUp, u0: -0.32, u1: 0.3, v0: -0.98, v1: -0.56 },
-        { active: neighbors.down, sameDep: neighbors.sameDepositDown, u0: -0.3, u1: 0.32, v0: 0.56, v1: 0.98 },
-        { active: neighbors.left, sameDep: neighbors.sameDepositLeft, u0: -0.98, u1: -0.56, v0: -0.32, v1: 0.3 },
-        { active: neighbors.right, sameDep: neighbors.sameDepositRight, u0: 0.56, u1: 0.98, v0: -0.3, v1: 0.32 },
+        { active: neighbors.up, sameDep: neighbors.sameDepositUp, u0: -0.3 + bj0, u1: 0.3 + bj0, v0: -0.98, v1: -0.56, hFactor: 0.9 + variant.r0 * 0.22 },
+        { active: neighbors.down, sameDep: neighbors.sameDepositDown, u0: -0.3 + bj1, u1: 0.3 + bj1, v0: 0.56, v1: 0.98, hFactor: 0.9 + variant.r1 * 0.22 },
+        { active: neighbors.left, sameDep: neighbors.sameDepositLeft, u0: -0.98, u1: -0.56, v0: -0.3 + bj2, v1: 0.3 + bj2, hFactor: 0.9 + variant.r2 * 0.22 },
+        { active: neighbors.right, sameDep: neighbors.sameDepositRight, u0: 0.56, u1: 0.98, v0: -0.3 + bj3, v1: 0.3 + bj3, hFactor: 0.9 + variant.r3 * 0.22 },
       ];
       for (const edge of besiEdges) {
         if (!edge.active) continue;
@@ -3678,7 +3688,7 @@ export function drawResourceDeposit(
               edge.v0,
               edge.v1,
               0,
-              edge.sameDep ? 6.4 : 3.8,
+              (edge.sameDep ? 6.4 : 3.8) * edge.hFactor,
               IRON_ROCK_DARK_PALETTE,
               0.24,
             );
