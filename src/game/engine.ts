@@ -12,7 +12,9 @@ import {
   SHIP_CAPACITY,
   TERRAIN_DEFS,
   VILLAGE_TILE_INFO,
+  VILLAGE_TILE_ROWS,
   VillageTileType,
+  generateVillageTileRows,
   getNodeProductionMultipliers,
   getSeason,
   getVillageTileType,
@@ -229,6 +231,7 @@ export function getVillagePlacementIssue(
   gy: number,
   size: 1 | 2,
   ignoreUid?: string,
+  tileRows?: readonly string[],
 ): string | null {
   if (gx < 0 || gy < 0 || gx + size > VILLAGE_GRID_COLS || gy + size > VILLAGE_GRID_ROWS) {
     return 'Di luar batas wilayah desa.';
@@ -248,7 +251,7 @@ export function getVillagePlacementIssue(
     for (let dy = 0; dy < size; dy++) {
       const cx = gx + dx;
       const cy = gy + dy;
-      const tile = getVillageTileType(cx, cy);
+      const tile = getVillageTileType(cx, cy, tileRows);
       if (tile === 'A') {
         return 'Tidak dapat membangun di atas sungai / air.';
       }
@@ -264,7 +267,7 @@ export function getVillagePlacementIssue(
       if (requiresWaterfront) {
         if (tile === 'S') {
           satisfiesWaterfront = true;
-        } else if ((tile === 'P' || tile === 'H') && isVillageTileAdjacentToWater(cx, cy)) {
+        } else if ((tile === 'P' || tile === 'H') && isVillageTileAdjacentToWater(cx, cy, tileRows)) {
           satisfiesWaterfront = true;
         }
       }
@@ -284,9 +287,10 @@ export function canPlaceOnVillageGrid(
   size: 1 | 2,
   ignoreUid?: string,
   type?: VillageBuildingId,
+  tileRows?: readonly string[],
 ): boolean {
   if (type) {
-    return getVillagePlacementIssue(placed, type, gx, gy, size, ignoreUid) === null;
+    return getVillagePlacementIssue(placed, type, gx, gy, size, ignoreUid, tileRows) === null;
   }
   if (gx < 0 || gy < 0 || gx + size > VILLAGE_GRID_COLS || gy + size > VILLAGE_GRID_ROWS) {
     return false;
@@ -311,6 +315,7 @@ export interface VillageBuildingTerrainInfo {
 
 export function getVillageBuildingTerrainInfo(
   bState: Pick<PlacedVillageBuilding, 'type' | 'gx' | 'gy' | 'size'>,
+  tileRows?: readonly string[],
 ): VillageBuildingTerrainInfo {
   let hasT = false;
   let hasH = false;
@@ -321,11 +326,11 @@ export function getVillageBuildingTerrainInfo(
     for (let dy = 0; dy < bState.size; dy++) {
       const cx = bState.gx + dx;
       const cy = bState.gy + dy;
-      const t = getVillageTileType(cx, cy);
+      const t = getVillageTileType(cx, cy, tileRows);
       if (t === 'T') hasT = true;
       if (t === 'H') hasH = true;
       if (t === 'S') hasS = true;
-      if (isVillageTileAdjacentToWater(cx, cy)) touchesWater = true;
+      if (isVillageTileAdjacentToWater(cx, cy, tileRows)) touchesWater = true;
     }
   }
 
@@ -440,11 +445,11 @@ export function getVillageHarvestBreakdown(
     homeTerrainMult = mults[meta.harvestResource] ?? 1;
   }
 
-  const localTerrain = getVillageBuildingTerrainInfo(bState);
+  const targetVillage = state.nodeVillages?.[targetNodeId];
+  const localTerrain = getVillageBuildingTerrainInfo(bState, targetVillage?.tileRows);
   const tileBonusMult = localTerrain.bonusMult;
   const tileBonusLabel = localTerrain.bonusLabel;
 
-  const targetVillage = state.nodeVillages?.[targetNodeId];
   const adjacencyBonusPct = targetVillage
     ? computeVillageLayoutStats(targetVillage.placedBuildings).adjacencyBonusPct
     : state.playerVillage.adjacencyBonusPct;
@@ -519,7 +524,7 @@ export function computeVillageLayoutStats(placed: PlacedVillageBuilding[]): {
   };
 }
 
-function findValidPendopoPosition(): { gx: number; gy: number } {
+function findValidPendopoPosition(tileRows?: readonly string[]): { gx: number; gy: number } {
   const size = VILLAGE_BUILDING_META.pendopo.size;
   const centerGx = Math.floor((VILLAGE_GRID_COLS - size) / 2);
   const centerGy = Math.floor((VILLAGE_GRID_ROWS - size) / 2);
@@ -540,51 +545,79 @@ function findValidPendopoPosition(): { gx: number; gy: number } {
   const isAllGrass = (gx: number, gy: number): boolean => {
     for (let dx = 0; dx < size; dx++) {
       for (let dy = 0; dy < size; dy++) {
-        if (getVillageTileType(gx + dx, gy + dy) !== 'P') return false;
+        if (getVillageTileType(gx + dx, gy + dy, tileRows) !== 'P') return false;
       }
     }
     return true;
   };
 
   for (const c of candidates) {
-    if (isAllGrass(c.gx, c.gy) && getVillagePlacementIssue([], 'pendopo', c.gx, c.gy, size) === null) {
+    if (
+      isAllGrass(c.gx, c.gy) &&
+      getVillagePlacementIssue([], 'pendopo', c.gx, c.gy, size, undefined, tileRows) === null
+    ) {
       return { gx: c.gx, gy: c.gy };
     }
   }
   for (const c of candidates) {
-    if (getVillagePlacementIssue([], 'pendopo', c.gx, c.gy, size) === null) {
+    if (getVillagePlacementIssue([], 'pendopo', c.gx, c.gy, size, undefined, tileRows) === null) {
       return { gx: c.gx, gy: c.gy };
     }
   }
   return { gx: centerGx, gy: centerGy };
 }
 
+function hasValidTileRows(rows: unknown): rows is string[] {
+  return (
+    Array.isArray(rows) &&
+    rows.length === VILLAGE_GRID_ROWS &&
+    rows.every((r) => typeof r === 'string' && r.length === VILLAGE_GRID_COLS)
+  );
+}
+
 export function migrateNodeVillages(state: GameState): GameState {
   const homeNodeId = state.playerVillage.homeNodeId;
   const existing =
     state.nodeVillages && typeof state.nodeVillages === 'object' ? state.nodeVillages : {};
-  const existingHome = existing[homeNodeId];
 
-  if (existingHome && Array.isArray(existingHome.placedBuildings)) {
-    return state.nodeVillages === existing ? state : { ...state, nodeVillages: existing };
+  let changed = state.nodeVillages !== existing;
+  const migrated: Record<string, NodeVillageData> = {};
+
+  // Preserve classic layout on every existing entry that lacks tileRows so active saves never shift
+  for (const [nid, entry] of Object.entries(existing)) {
+    if (!entry || !Array.isArray(entry.placedBuildings)) continue;
+    if (hasValidTileRows(entry.tileRows)) {
+      migrated[nid] = entry;
+    } else {
+      changed = true;
+      migrated[nid] = {
+        ...entry,
+        tileRows: [...VILLAGE_TILE_ROWS],
+      };
+    }
   }
 
-  const legacyPlaced = Array.isArray(state.playerVillage.placedBuildings)
-    ? state.playerVillage.placedBuildings.map((b) => ({ ...b }))
-    : [];
+  if (!migrated[homeNodeId]) {
+    changed = true;
+    const legacyPlaced = Array.isArray(state.playerVillage.placedBuildings)
+      ? state.playerVillage.placedBuildings.map((b) => ({ ...b }))
+      : [];
 
-  const homeEntry: NodeVillageData = {
-    nodeId: homeNodeId,
-    name: state.playerVillage.name,
-    placedBuildings: legacyPlaced,
-  };
+    migrated[homeNodeId] = {
+      nodeId: homeNodeId,
+      name: state.playerVillage.name,
+      tileRows: [...VILLAGE_TILE_ROWS],
+      placedBuildings: legacyPlaced,
+    };
+  }
+
+  if (!changed) {
+    return state;
+  }
 
   return {
     ...state,
-    nodeVillages: {
-      ...existing,
-      [homeNodeId]: homeEntry,
-    },
+    nodeVillages: migrated,
   };
 }
 
@@ -597,21 +630,24 @@ export function getOrCreateNodeVillage(
     return { state, village: null };
   }
 
-  const baseState =
+  const rawExisting = state.nodeVillages?.[nodeId];
+  const needsMigration =
     !state.nodeVillages ||
-    (nodeId === state.playerVillage.homeNodeId && !state.nodeVillages[nodeId])
-      ? migrateNodeVillages(state)
-      : state;
+    (nodeId === state.playerVillage.homeNodeId && !rawExisting) ||
+    (Boolean(rawExisting) && !hasValidTileRows(rawExisting?.tileRows));
+  const baseState = needsMigration ? migrateNodeVillages(state) : state;
 
   const existing = baseState.nodeVillages[nodeId];
   if (existing) {
     return { state: baseState, village: existing };
   }
 
-  const pos = findValidPendopoPosition();
+  const tileRows = generateVillageTileRows(node);
+  const pos = findValidPendopoPosition(tileRows);
   const newVillage: NodeVillageData = {
     nodeId,
     name: node.name,
+    tileRows,
     placedBuildings: [
       {
         uid: `vb_pendopo_${nodeId}`,
@@ -1101,6 +1137,7 @@ export function createInitialState(playerFactionId: string, startingNodeId?: str
     [resolvedHomeNodeId]: {
       nodeId: resolvedHomeNodeId,
       name: playerVillage.name,
+      tileRows: [...VILLAGE_TILE_ROWS],
       placedBuildings: starterPlaced.map((b) => ({ ...b })),
     },
   };
@@ -2347,6 +2384,7 @@ export function tickWorld(rawState: GameState, deltaGameMinutes: number): GameSt
   for (const [nid, nv] of Object.entries(rawState.nodeVillages ?? {})) {
     clonedNodeVillages[nid] = {
       ...nv,
+      tileRows: hasValidTileRows(nv.tileRows) ? [...nv.tileRows] : [...VILLAGE_TILE_ROWS],
       placedBuildings: nv.placedBuildings.map((b) => ({ ...b })),
     };
   }
@@ -3353,7 +3391,7 @@ export function placeVillageBuilding(
     };
   }
 
-  const issue = getVillagePlacementIssue(placed, type, gx, gy, meta.size);
+  const issue = getVillagePlacementIssue(placed, type, gx, gy, meta.size, undefined, village.tileRows);
   if (issue) {
     return { state: rawState, error: issue };
   }
@@ -3437,7 +3475,7 @@ export function moveVillageBuilding(
   const target = placed.find((b) => b.uid === uid);
   if (!target) return { state: rawState, error: 'Bangunan tidak ditemukan.' };
 
-  const moveIssue = getVillagePlacementIssue(placed, target.type, gx, gy, target.size, uid);
+  const moveIssue = getVillagePlacementIssue(placed, target.type, gx, gy, target.size, uid, village.tileRows);
   if (moveIssue) {
     return { state: rawState, error: moveIssue };
   }

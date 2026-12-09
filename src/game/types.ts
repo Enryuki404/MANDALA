@@ -294,6 +294,7 @@ export interface FellowVillager {
 export interface NodeVillageData {
   nodeId: string;
   name: string;
+  tileRows: string[];
   placedBuildings: PlacedVillageBuilding[];
 }
 

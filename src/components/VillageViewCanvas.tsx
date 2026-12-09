@@ -11,9 +11,9 @@ import {
   MousePointer,
   PackageCheck,
   Shield,
-  Sparkles,
   Trash2,
   Users,
+  Wheat,
   X,
 } from 'lucide-react';
 import {
@@ -127,8 +127,9 @@ function drawTileDecoration(
   ctx: CanvasRenderingContext2D,
   gx: number,
   gy: number,
+  tileRows?: readonly string[],
 ) {
-  const tileType = getVillageTileType(gx, gy);
+  const tileType = getVillageTileType(gx, gy, tileRows);
 
   if (tileType === 'H') {
     // 1-3 simple miniature trees (darker green triangle/circle canopy over short trunk)
@@ -267,6 +268,7 @@ function drawTileDecoration(
 function renderStaticVillageTerrain(
   targetCanvas: HTMLCanvasElement,
   occupiedTiles: Set<string>,
+  tileRows?: readonly string[],
 ) {
   const ctx = targetCanvas.getContext('2d');
   if (!ctx) return;
@@ -284,7 +286,7 @@ function renderStaticVillageTerrain(
   ctx.lineJoin = 'round';
   for (let gy = 0; gy < VILLAGE_GRID_ROWS; gy++) {
     for (let gx = 0; gx < VILLAGE_GRID_COLS; gx++) {
-      const tileType = getVillageTileType(gx, gy);
+      const tileType = getVillageTileType(gx, gy, tileRows);
       const baseColor = VILLAGE_TILE_INFO[tileType].color;
       const brightnessDelta = (tileSeedHash(gx, gy, 0) * 2 - 1) * 0.05;
       const tileColor = adjustHexBrightness(baseColor, 1 + brightnessDelta);
@@ -305,7 +307,7 @@ function renderStaticVillageTerrain(
   ctx.lineCap = 'round';
   for (let gy = 0; gy < VILLAGE_GRID_ROWS; gy++) {
     for (let gx = 0; gx < VILLAGE_GRID_COLS; gx++) {
-      if (getVillageTileType(gx, gy) !== 'A') continue;
+      if (getVillageTileType(gx, gy, tileRows) !== 'A') continue;
 
       const top = gridToScreen(gx, gy);
       const right = gridToScreen(gx + 1, gy);
@@ -321,7 +323,7 @@ function renderStaticVillageTerrain(
 
       for (const [nx, ny, p1, p2] of edges) {
         if (nx < 0 || ny < 0 || nx >= VILLAGE_GRID_COLS || ny >= VILLAGE_GRID_ROWS) continue;
-        if (getVillageTileType(nx, ny) === 'A') continue;
+        if (getVillageTileType(nx, ny, tileRows) === 'A') continue;
         ctx.beginPath();
         ctx.moveTo(p1.sx, p1.sy);
         ctx.lineTo(p2.sx, p2.sy);
@@ -335,7 +337,7 @@ function renderStaticVillageTerrain(
   for (let gy = 0; gy < VILLAGE_GRID_ROWS; gy++) {
     for (let gx = 0; gx < VILLAGE_GRID_COLS; gx++) {
       if (occupiedTiles.has(`${gx},${gy}`)) continue;
-      drawTileDecoration(ctx, gx, gy);
+      drawTileDecoration(ctx, gx, gy, tileRows);
     }
   }
 
@@ -603,10 +605,12 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const terrainCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const terrainCacheMapRef = useRef<Map<string, { key: string; canvas: HTMLCanvasElement }>>(new Map());
   const buildingSpritesRef = useRef<Partial<Record<VillageBuildingId, HTMLCanvasElement>>>({});
 
   const villageData = state.nodeVillages?.[nodeId];
   const placedBuildings = villageData?.placedBuildings ?? [];
+  const tileRows = villageData?.tileRows;
   const isHomeNode = nodeId === state.playerVillage.homeNodeId;
   const targetNode = state.nodes[nodeId];
   const targetDisaster = state.activeDisasters.find((d) => d.nodeId === nodeId);
@@ -718,16 +722,28 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
     return keys.join('|');
   }, [placedBuildings]);
 
+  const tileRowsKey = useMemo(() => (tileRows ? tileRows.join('/') : 'classic'), [tileRows]);
+  const terrainCacheKey = `${nodeId}::${tileRowsKey}::${occupiedTilesKey}`;
+
   useEffect(() => {
+    const cacheMap = terrainCacheMapRef.current;
+    const cached = cacheMap.get(nodeId);
+    if (cached && cached.key === terrainCacheKey) {
+      terrainCanvasRef.current = cached.canvas;
+      return;
+    }
+
     const occupied = new Set<string>(occupiedTilesKey ? occupiedTilesKey.split('|') : []);
-    if (!terrainCanvasRef.current) {
-      const off = document.createElement('canvas');
+    let off = cached?.canvas;
+    if (!off) {
+      off = document.createElement('canvas');
       off.width = VILLAGE_VW * TERRAIN_CACHE_SCALE;
       off.height = VILLAGE_VH * TERRAIN_CACHE_SCALE;
-      terrainCanvasRef.current = off;
     }
-    renderStaticVillageTerrain(terrainCanvasRef.current, occupied);
-  }, [occupiedTilesKey]);
+    renderStaticVillageTerrain(off, occupied, tileRows);
+    cacheMap.set(nodeId, { key: terrainCacheKey, canvas: off });
+    terrainCanvasRef.current = off;
+  }, [nodeId, occupiedTilesKey, terrainCacheKey, tileRows]);
 
   useEffect(() => {
     const sheet = new Image();
@@ -785,7 +801,9 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
 
       const s = stateRef.current;
       const activeNodeId = nodeIdRef.current;
-      const activePlaced = s.nodeVillages?.[activeNodeId]?.placedBuildings ?? [];
+      const activeVillage = s.nodeVillages?.[activeNodeId];
+      const activePlaced = activeVillage?.placedBuildings ?? [];
+      const activeTileRows = activeVillage?.tileRows;
       const def = FACTIONS_BY_ID[s.playerFactionId];
       const activeDisaster = s.activeDisasters.find((d) => d.nodeId === activeNodeId);
       const isNight = s.hour >= 19 || s.hour < 6;
@@ -835,6 +853,7 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
               py,
               activeSize,
               ignoreUid,
+              activeTileRows,
             );
             if (issue === null) {
               for (let dy = 0; dy < activeSize; dy++) {
@@ -899,6 +918,7 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
           ui.hoverTile.gy,
           ghostSize,
           ui.toolMode === 'move' ? ui.movingUid ?? undefined : undefined,
+          activeTileRows,
         );
         const canPlace = issue === null;
         traceIsoDiamond(ctx, ui.hoverTile.gx, ui.hoverTile.gy, ghostSize);
@@ -1590,7 +1610,7 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
               gap: 5,
             }}
           >
-            <Sparkles size={14} /> Panen (+{totalPendingHarvest})
+            <Wheat size={14} aria-hidden="true" /> Panen (+{totalPendingHarvest})
           </button>
         )}
       </div>
@@ -1678,8 +1698,15 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
                 </h3>
               </div>
             </div>
-            <button onClick={() => setSelectedUid(null)} className="btn-ghost" style={{ padding: 5, borderRadius: 7 }}>
-              <X size={15} />
+            <button
+              type="button"
+              onClick={() => setSelectedUid(null)}
+              className="btn-ghost"
+              aria-label="Tutup panel bangunan"
+              title="Tutup panel bangunan"
+              style={{ padding: 5, borderRadius: 7 }}
+            >
+              <X size={15} aria-hidden="true" />
             </button>
           </div>
 
@@ -1814,7 +1841,7 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
 
             {/* Actual local tile terrain badge for non-harvest buildings */}
             {!selectedMeta.harvestResource && (() => {
-              const localTerrain = getVillageBuildingTerrainInfo(selectedBuilding);
+              const localTerrain = getVillageBuildingTerrainInfo(selectedBuilding, tileRows);
               return (
                 <div
                   style={{
