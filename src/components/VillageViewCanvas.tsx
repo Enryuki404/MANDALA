@@ -44,6 +44,7 @@ import {
   UnitType,
   VillageBuildingId,
 } from '../game/types';
+import { drawVillageBuilding } from './villageBuildingRender';
 
 interface VillageViewCanvasProps {
   state: GameState;
@@ -365,229 +366,6 @@ const BUILD_CATALOG_ORDER: VillageBuildingId[] = [
   'jalan',
 ];
 
-const SPRITE_CELLS: Partial<
-  Record<
-    VillageBuildingId,
-    { sx: number; sy: number; sw: number; sh: number; baseDrawSize: number; yOffset: number }
-  >
-> = {
-  pendopo: { sx: 0.01, sy: 0.01, sw: 0.335, sh: 0.315, baseDrawSize: 112, yOffset: -18 },
-  sawah: { sx: 0.355, sy: 0.01, sw: 0.315, sh: 0.315, baseDrawSize: 104, yOffset: -12 },
-  lumbung: { sx: 0.68, sy: 0.01, sw: 0.315, sh: 0.315, baseDrawSize: 98, yOffset: -16 },
-  jati: { sx: 0.01, sy: 0.33, sw: 0.335, sh: 0.315, baseDrawSize: 100, yOffset: -14 },
-  pandai_besi: { sx: 0.355, sy: 0.325, sw: 0.315, sh: 0.32, baseDrawSize: 104, yOffset: -18 },
-  pasar: { sx: 0.68, sy: 0.33, sw: 0.315, sh: 0.315, baseDrawSize: 102, yOffset: -14 },
-  pelabuhan: { sx: 0.01, sy: 0.65, sw: 0.335, sh: 0.34, baseDrawSize: 114, yOffset: -14 },
-  barak: { sx: 0.355, sy: 0.65, sw: 0.315, sh: 0.34, baseDrawSize: 104, yOffset: -14 },
-  benteng: { sx: 0.68, sy: 0.65, sw: 0.315, sh: 0.34, baseDrawSize: 68, yOffset: -20 },
-};
-
-function sliceAndChromaKeyBuildings(
-  sheet: HTMLImageElement,
-): Partial<Record<VillageBuildingId, HTMLCanvasElement>> {
-  const result: Partial<Record<VillageBuildingId, HTMLCanvasElement>> = {};
-  const W = sheet.naturalWidth || sheet.width;
-  const H = sheet.naturalHeight || sheet.height;
-  if (!W || !H) return result;
-
-  for (const id of Object.keys(SPRITE_CELLS) as VillageBuildingId[]) {
-    const cell = SPRITE_CELLS[id];
-    if (!cell) continue;
-    const sx = Math.floor(cell.sx * W);
-    const sy = Math.floor(cell.sy * H);
-    const sw = Math.max(10, Math.floor(cell.sw * W));
-    const sh = Math.max(10, Math.floor(cell.sh * H));
-
-    const off = document.createElement('canvas');
-    off.width = sw;
-    off.height = sh;
-    const octx = off.getContext('2d');
-    if (!octx) continue;
-
-    octx.drawImage(sheet, sx, sy, sw, sh, 0, 0, sw, sh);
-    const imgData = octx.getImageData(0, 0, sw, sh);
-    const d = imgData.data;
-
-    const visited = new Uint8Array(sw * sh);
-    const isBgPixel = (idx: number) => {
-      const p = idx * 4;
-      const r = d[p];
-      const g = d[p + 1];
-      const b = d[p + 2];
-      const maxC = Math.max(r, g, b);
-      const minC = Math.min(r, g, b);
-      return minC >= 216 && maxC - minC <= 26;
-    };
-
-    const queue = new Int32Array(sw * sh);
-    let qHead = 0;
-    let qTail = 0;
-
-    const pushSeed = (x: number, y: number) => {
-      const idx = y * sw + x;
-      if (!visited[idx] && isBgPixel(idx)) {
-        visited[idx] = 1;
-        queue[qTail++] = idx;
-      }
-    };
-
-    for (let x = 0; x < sw; x++) {
-      pushSeed(x, 0);
-      pushSeed(x, sh - 1);
-    }
-    for (let y = 0; y < sh; y++) {
-      pushSeed(0, y);
-      pushSeed(sw - 1, y);
-    }
-
-    while (qHead < qTail) {
-      const idx = queue[qHead++];
-      d[idx * 4 + 3] = 0;
-      const x = idx % sw;
-      const y = (idx - x) / sw;
-      if (x > 0) pushSeed(x - 1, y);
-      if (x < sw - 1) pushSeed(x + 1, y);
-      if (y > 0) pushSeed(x, y - 1);
-      if (y < sh - 1) pushSeed(x, y + 1);
-    }
-
-    let minX = sw;
-    let minY = sh;
-    let maxX = 0;
-    let maxY = 0;
-
-    for (let y = 1; y < sh - 1; y++) {
-      for (let x = 1; x < sw - 1; x++) {
-        const idx = y * sw + x;
-        const p = idx * 4;
-        if (d[p + 3] === 0) continue;
-
-        const avg = (d[p] + d[p + 1] + d[p + 2]) / 3;
-        const adjacentTransparent =
-          d[((y - 1) * sw + x) * 4 + 3] === 0 ||
-          d[((y + 1) * sw + x) * 4 + 3] === 0 ||
-          d[(y * sw + x - 1) * 4 + 3] === 0 ||
-          d[(y * sw + x + 1) * 4 + 3] === 0;
-
-        if (adjacentTransparent && avg > 195) {
-          d[p + 3] = Math.round(d[p + 3] * 0.45);
-        }
-
-        if (d[p + 3] > 20) {
-          if (x < minX) minX = x;
-          if (x > maxX) maxX = x;
-          if (y < minY) minY = y;
-          if (y > maxY) maxY = y;
-        }
-      }
-    }
-
-    octx.putImageData(imgData, 0, 0);
-    if (maxX > minX && maxY > minY) {
-      const tw = maxX - minX + 1;
-      const th = maxY - minY + 1;
-      const trimmed = document.createElement('canvas');
-      trimmed.width = tw;
-      trimmed.height = th;
-      trimmed.getContext('2d')?.drawImage(off, minX, minY, tw, th, 0, 0, tw, th);
-      result[id] = trimmed;
-    } else {
-      result[id] = off;
-    }
-  }
-  return result;
-}
-
-function drawIsoRoadTile(ctx: CanvasRenderingContext2D, gx: number, gy: number) {
-  traceIsoDiamond(ctx, gx, gy, 1);
-  ctx.fillStyle = '#c4a676';
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(120, 82, 42, 0.55)';
-  ctx.lineWidth = 1.2;
-  ctx.stroke();
-
-  const c = gridToScreen(gx + 0.5, gy + 0.5);
-  ctx.fillStyle = 'rgba(148, 118, 78, 0.55)';
-  ctx.beginPath();
-  ctx.ellipse(c.sx - 6, c.sy - 1, 5, 2.6, 0.2, 0, Math.PI * 2);
-  ctx.ellipse(c.sx + 5, c.sy + 2, 4.5, 2.2, -0.2, 0, Math.PI * 2);
-  ctx.fill();
-}
-
-function drawIsoWallSegment(
-  ctx: CanvasRenderingContext2D,
-  b: PlacedVillageBuilding,
-  allPlaced: PlacedVillageBuilding[],
-) {
-  const c = gridToScreen(b.gx + 0.5, b.gy + 0.5);
-  const h = 11 + b.level * 2.5;
-  const stoneTop = b.level >= 3 ? '#cbd5e1' : '#a8a29e';
-  const stoneLeft = b.level >= 3 ? '#94a3b8' : '#78716c';
-  const stoneRight = b.level >= 3 ? '#64748b' : '#57534e';
-
-  const hasNeighbor = (dx: number, dy: number) =>
-    allPlaced.some((o) => o.type === 'tembok' && o.gx === b.gx + dx && o.gy === b.gy + dy);
-
-  // Isometric wall pillar in tile center
-  const w = 13;
-  const d = 6.5;
-
-  // Left shaded face
-  ctx.fillStyle = stoneLeft;
-  ctx.beginPath();
-  ctx.moveTo(c.sx - w, c.sy);
-  ctx.lineTo(c.sx, c.sy + d);
-  ctx.lineTo(c.sx, c.sy + d - h);
-  ctx.lineTo(c.sx - w, c.sy - h);
-  ctx.closePath();
-  ctx.fill();
-  ctx.strokeStyle = '#292524';
-  ctx.lineWidth = 1;
-  ctx.stroke();
-
-  // Right shaded face
-  ctx.fillStyle = stoneRight;
-  ctx.beginPath();
-  ctx.moveTo(c.sx, c.sy + d);
-  ctx.lineTo(c.sx + w, c.sy);
-  ctx.lineTo(c.sx + w, c.sy - h);
-  ctx.lineTo(c.sx, c.sy + d - h);
-  ctx.closePath();
-  ctx.fill();
-  ctx.stroke();
-
-  // Top battlement diamond
-  ctx.fillStyle = stoneTop;
-  ctx.beginPath();
-  ctx.moveTo(c.sx, c.sy - d - h);
-  ctx.lineTo(c.sx + w, c.sy - h);
-  ctx.lineTo(c.sx, c.sy + d - h);
-  ctx.lineTo(c.sx - w, c.sy - h);
-  ctx.closePath();
-  ctx.fill();
-  ctx.stroke();
-
-  // Connecting timber/stone beam bridges toward adjacent wall segments
-  ctx.strokeStyle = stoneTop;
-  ctx.lineWidth = 6;
-  ctx.lineCap = 'round';
-  const links: [number, number][] = [
-    [1, 0],
-    [-1, 0],
-    [0, 1],
-    [0, -1],
-  ];
-  for (const [dx, dy] of links) {
-    if (hasNeighbor(dx, dy)) {
-      const nb = gridToScreen(b.gx + 0.5 + dx * 0.45, b.gy + 0.5 + dy * 0.45);
-      ctx.beginPath();
-      ctx.moveTo(c.sx, c.sy - h * 0.55);
-      ctx.lineTo(nb.sx, nb.sy - h * 0.55);
-      ctx.stroke();
-    }
-  }
-}
-
 export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
   state,
   nodeId,
@@ -606,7 +384,6 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const terrainCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const terrainCacheMapRef = useRef<Map<string, { key: string; canvas: HTMLCanvasElement }>>(new Map());
-  const buildingSpritesRef = useRef<Partial<Record<VillageBuildingId, HTMLCanvasElement>>>({});
 
   const villageData = state.nodeVillages?.[nodeId];
   const placedBuildings = villageData?.placedBuildings ?? [];
@@ -746,14 +523,6 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
   }, [nodeId, occupiedTilesKey, terrainCacheKey, tileRows]);
 
   useEffect(() => {
-    const sheet = new Image();
-    sheet.src = '/assets/buildings-sheet.jpg';
-    sheet.onload = () => {
-      buildingSpritesRef.current = sliceAndChromaKeyBuildings(sheet);
-    };
-  }, []);
-
-  useEffect(() => {
     let rafId = 0;
 
     const walkers = [
@@ -804,7 +573,6 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
       const activeVillage = s.nodeVillages?.[activeNodeId];
       const activePlaced = activeVillage?.placedBuildings ?? [];
       const activeTileRows = activeVillage?.tileRows;
-      const def = FACTIONS_BY_ID[s.playerFactionId];
       const activeDisaster = s.activeDisasters.find((d) => d.nodeId === activeNodeId);
       const isNight = s.hour >= 19 || s.hour < 6;
       const ui = uiRef.current;
@@ -928,8 +696,32 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
         ctx.lineWidth = 2.4;
         ctx.stroke();
 
+        const gp = gridToScreen(ui.hoverTile.gx + ghostSize / 2, ui.hoverTile.gy + ghostSize / 2);
+        const ghostLevel = ui.toolMode === 'move' ? movingObj?.level ?? 1 : 1;
+        ctx.save();
+        ctx.globalAlpha = canPlace ? 0.62 : 0.42;
+        drawVillageBuilding(
+          ctx,
+          {
+            type: ghostType,
+            gx: ui.hoverTile.gx,
+            gy: ui.hoverTile.gy,
+            size: ghostSize,
+            level: ghostLevel,
+          },
+          gp.sx,
+          gp.sy,
+          TILE_W,
+          TILE_H,
+          {
+            tileRows: activeTileRows,
+            gridCols: VILLAGE_GRID_COLS,
+            gridRows: VILLAGE_GRID_ROWS,
+          },
+        );
+        ctx.restore();
+
         if (issue) {
-          const gp = gridToScreen(ui.hoverTile.gx + ghostSize / 2, ui.hoverTile.gy + ghostSize / 2);
           ctx.save();
           ctx.font = '700 10px "Plus Jakarta Sans", sans-serif';
           const tw = ctx.measureText(issue).width;
@@ -989,64 +781,24 @@ export const VillageViewCanvas: React.FC<VillageViewCanvasProps> = ({
           ctx.stroke();
         }
 
-        if (b.type === 'jalan') {
-          drawIsoRoadTile(ctx, b.gx, b.gy);
-        } else if (b.type === 'tembok') {
-          drawIsoWallSegment(ctx, b, activePlaced);
-        } else {
-          // Painted 2.5D Sprite Building centered on its 1x1 or 2x2 diamond
-          const sprite = buildingSpritesRef.current[b.type];
-          const cellCfg = SPRITE_CELLS[b.type];
+        if (isNight && b.type !== 'jalan' && b.type !== 'tembok' && b.type !== 'sawah') {
+          const glow = ctx.createRadialGradient(center.sx, center.sy, 4, center.sx, center.sy, 54);
+          glow.addColorStop(0, 'rgba(251, 191, 36, 0.34)');
+          glow.addColorStop(1, 'rgba(251, 191, 36, 0)');
+          ctx.fillStyle = glow;
+          ctx.beginPath();
+          ctx.arc(center.sx, center.sy, 54, 0, Math.PI * 2);
+          ctx.fill();
+        }
 
-          if (isNight) {
-            const glow = ctx.createRadialGradient(center.sx, center.sy, 4, center.sx, center.sy, 54);
-            glow.addColorStop(0, 'rgba(251, 191, 36, 0.34)');
-            glow.addColorStop(1, 'rgba(251, 191, 36, 0)');
-            ctx.fillStyle = glow;
-            ctx.beginPath();
-            ctx.arc(center.sx, center.sy, 54, 0, Math.PI * 2);
-            ctx.fill();
-          }
+        // Flat Polytopia-style isometric polygon building
+        drawVillageBuilding(ctx, b, center.sx, center.sy, TILE_W, TILE_H, {
+          tileRows: activeTileRows,
+          gridCols: VILLAGE_GRID_COLS,
+          gridRows: VILLAGE_GRID_ROWS,
+        });
 
-          if (sprite && cellCfg) {
-            // Subtle shadow under footprint
-            ctx.fillStyle = 'rgba(8, 20, 14, 0.34)';
-            ctx.beginPath();
-            ctx.ellipse(center.sx + 2, center.sy + 4, 24 * b.size, 11 * b.size, 0, 0, Math.PI * 2);
-            ctx.fill();
-
-            const levelScale = 0.88 + (b.level - 1) * 0.06;
-            const targetBox = cellCfg.baseDrawSize * levelScale;
-            const aspect = sprite.width / Math.max(1, sprite.height);
-            const drawW = aspect >= 1 ? targetBox : targetBox * aspect;
-            const drawH = aspect >= 1 ? targetBox / aspect : targetBox;
-
-            ctx.drawImage(
-              sprite,
-              center.sx - drawW / 2,
-              center.sy + cellCfg.yOffset - drawH / 2,
-              drawW,
-              drawH,
-            );
-
-            if (b.type === 'pendopo' || b.type === 'barak') {
-              const wave = Math.sin(now / 220) * 2.5;
-              const fx = center.sx + 2;
-              const fy = center.sy + cellCfg.yOffset - drawH * 0.45;
-              ctx.fillStyle = def.color;
-              ctx.beginPath();
-              ctx.moveTo(fx, fy);
-              ctx.lineTo(fx + 15, fy + 4 + wave);
-              ctx.lineTo(fx, fy + 9);
-              ctx.closePath();
-              ctx.fill();
-            }
-          } else {
-            ctx.font = '24px sans-serif';
-            ctx.textAlign = 'center';
-            ctx.fillText(meta.icon, center.sx, center.sy);
-          }
-
+        if (b.type !== 'jalan' && b.type !== 'tembok') {
           // Label pill (always shown on Pendopo or selected/hovered)
           if (isSel || isHov || b.type === 'pendopo') {
             const label = `${meta.name.split(' ')[0]} Lv.${b.level}`;
